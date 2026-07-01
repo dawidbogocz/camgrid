@@ -7,22 +7,46 @@
     {
       "name": "Camera 1",
       "url": "rtsp://192.168.1.100:554/stream1",
-      "protocol": "rtsp"
+      "protocol": "rtsp",
+      "position": {
+        "row": 0,
+        "col": 0,
+        "rowspan": 1,
+        "colspan": 1
+      }
     },
     {
       "name": "Camera 2",
       "url": "http://192.168.1.101/video.mjpg",
-      "protocol": "http"
+      "protocol": "http",
+      "position": {
+        "row": 0,
+        "col": 1,
+        "rowspan": 1,
+        "colspan": 1
+      }
     },
     {
       "name": "Camera 3",
       "url": "https://192.168.1.102:8080/video",
-      "protocol": "https"
+      "protocol": "https",
+      "position": {
+        "row": 1,
+        "col": 0,
+        "rowspan": 1,
+        "colspan": 2
+      }
     },
     {
       "name": "Camera 4",
       "url": "rtsp://192.168.1.103:554/stream2",
-      "protocol": "rtsp"
+      "protocol": "rtsp",
+      "position": {
+        "row": 1,
+        "col": 0,
+        "rowspan": 1,
+        "colspan": 1
+      }
     }
   ]
 }
