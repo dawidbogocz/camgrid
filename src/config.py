@@ -54,26 +54,20 @@ def validate(data: dict[str, Any]) -> None:
     if not isinstance(title, str) or not title.strip():
         raise ConfigError("'title' must be a non-empty string")
 
-    layout = data.get("layout", "2x2")
-    if not isinstance(layout, str) or "x" not in layout:
-        raise ConfigError("'layout' must be in the format 'rows x cols', e.g. '2x2'")
-    parts = layout.split("x")
-    if len(parts) != 2 or not parts[0].strip().isdigit() or not parts[1].strip().isdigit():
-        raise ConfigError("'layout' must be in the format 'rows x cols', e.g. '3x3'")
-    rows, cols = int(parts[0].strip()), int(parts[1].strip())
-    if rows < 1 or cols < 1:
-        raise ConfigError("Grid dimensions must be at least 1")
+    # Layout is optional for freeform mode
+    layout = data.get("layout")
+    if layout is not None:
+        if not isinstance(layout, str) or "x" not in layout:
+            raise ConfigError("'layout' must be in the format 'rows x cols', e.g. '2x2'")
+        parts = layout.split("x")
+        if len(parts) != 2 or not parts[0].strip().isdigit() or not parts[1].strip().isdigit():
+            raise ConfigError("'layout' must be in the format 'rows x cols', e.g. '3x3'")
 
     cameras = data.get("cameras", [])
     if not isinstance(cameras, list):
         raise ConfigError("'cameras' must be a list")
     if len(cameras) == 0:
         raise ConfigError("At least one camera is required")
-    if rows * cols < len(cameras):
-        raise ConfigError(
-            f"Grid {rows}x{cols} has {rows * cols} slots, but {len(cameras)} cameras defined. "
-            f"Increase grid size or reduce cameras."
-        )
 
     for i, cam in enumerate(cameras):
         if not isinstance(cam, dict):
@@ -124,7 +118,6 @@ def load(path: Path | None = None) -> dict[str, Any]:
 
     # Apply defaults
     data.setdefault("title", "Camera Grid")
-    data.setdefault("layout", "2x2")
     data.setdefault("fullscreen", False)
     data.setdefault("fps", 15)
     data.setdefault("cameras", [])
