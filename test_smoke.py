@@ -42,20 +42,19 @@ def test_config_validator():
     except ConfigError:
         print("[PASS] Config: rejects empty cameras")
 
-    # Invalid: grid too small
-    invalid2 = {"title": "Test", "layout": "1x1", "cameras": [
-        {"name": "A", "url": "rtsp://a", "protocol": "rtsp"},
-        {"name": "B", "url": "rtsp://b", "protocol": "rtsp"},
+    # Invalid: camera missing name
+    invalid2 = {"title": "Test", "cameras": [
+        {"name": "", "url": "rtsp://a", "protocol": "rtsp"},
     ]}
     with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
         json.dump(invalid2, f)
         path3 = f.name
     try:
         load(Path(path3))
-        print("[FAIL] Config: should reject grid smaller than camera count")
+        print("[FAIL] Config: should reject empty name")
         sys.exit(1)
     except ConfigError:
-        print("[PASS] Config: rejects grid smaller than camera count")
+        print("[PASS] Config: rejects empty camera name")
 
     print("[PASS] All config tests passed!")
 
@@ -65,8 +64,8 @@ def test_import_modules():
     from src.config import ConfigError, load, find_config, validate, CONFIG_PATH
     from src.stream_reader import StreamReader
     from src.camera_widget import CameraWidget
-    from src.grid_widget import GridWidget
-    from src.edit_window import EditWindow, CameraEditWidget, CameraDialog
+    from src.freeform_view import FreeformView, auto_arrange
+    from src.edit_window import EditWindow, DraggableCamera, CameraDialog
     from src.main import CameraGridWindow, main
     print("[PASS] All modules import successfully")
 

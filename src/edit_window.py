@@ -1,8 +1,9 @@
 """
-Edit Window — visual layout editor for Camera Grid.
+Edit Window — free-form visual layout editor.
 
-Allows drag-to-reorder cameras, resize them (rowspan/colspan),
-add/remove cameras, and save the layout back to config.json.
+Each camera is a freely draggable, resizable window on a canvas.
+Drag by the title bar, resize from any edge or corner.
+Positions are saved back as pixel geometry (x, y, w, h).
 """
 
 import json
@@ -11,15 +12,14 @@ import shutil
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QPoint, Signal
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtCore import Qt, QRect, Signal
+from PySide6.QtGui import QMouseEvent, QResizeEvent
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -34,6 +34,19 @@ from PySide6.QtWidgets import (
 from .stream_reader import StreamReader
 
 logger = logging.getLogger("camgrid.edit")
+
+# Resize zone constants
+ZONE_NONE = 0
+ZONE_TOP = 1
+ZONE_BOTTOM = 2
+ZONE_LEFT = 3
+ZONE_RIGHT = 4
+ZONE_TOPLEFT = 5
+ZONE_TOPRIGHT = 6
+ZONE_BOTTOMLEFT = 7
+ZONE_BOTTOMRIGHT = 8
+
+RESIZE_MARGIN = 8  # px from edge to activate resize zone
 
 
 # ---------------------------------------------------------------------------
@@ -80,116 +93,212 @@ class CameraDialog(QDialog):
 
 
 # ---------------------------------------------------------------------------
-# Edit-mode camera cell
+# Free-form draggable/resizable camera cell
 # ---------------------------------------------------------------------------
 
-class CameraEditWidget(QWidget):
-    """A camera cell in the edit grid — shows feed preview, drag bar, resize handle."""
+class DraggableCamera(QWidget):
+    """A camera window that can be freely dragged and resized.
 
-    resize_started = Signal(int)      # camera index
-    resize_moved = Signal(int, int)   # dx, dy (grid cells)
-    resize_finished = Signal(int)     # camera index
-    remove_requested = Signal(int)    # camera index
+    Drag by the title bar. Resize from any edge or corner (8 zones).
+    Emits signals on geometry changes so the edit window can track positions.
+    """
 
-    RESIZE_HANDLE_SIZE = 16
+    geometry_changed = Signal(int, int, int, int)  # x, y, w, h
+    remove_requested = Signal(int)
 
     def __init__(self, reader: StreamReader, index: int, fps: int = 15, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.reader = reader
         self.index = index
-        self.fps = fps
+        self._fps = fps
 
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet("background-color: #1a1a2e; border: 2px solid #2ecc71; border-radius: 6px;")
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMinimumSize(160, 120)
+        self.setMouseTracking(True)
+        self.setAcceptDrops(True)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(2, 2, 2, 2)
         layout.setSpacing(0)
 
-        # --- Top bar: name + remove button ---
-        top_bar = QHBoxLayout()
-        top_bar.setContentsMargins(0, 0, 0, 0)
-        top_bar.setSpacing(4)
+        # Title bar
+        title_bar = QHBoxLayout()
+        title_bar.setContentsMargins(4, 4, 4, 2)
+        title_bar.setSpacing(4)
 
-        self._name_label = QLabel(f"{reader.name}")
+        self._name_label = QLabel(reader.name)
         self._name_label.setStyleSheet(
-            "color: #fff; background: #2ecc71; padding: 4px 8px; "
+            "color: #fff; background: #2ecc71; padding: 4px 10px; "
             "border-radius: 4px; font-size: 12px; font-weight: 700;"
         )
-        self._name_label.setCursor(Qt.CursorShape.OpenHandCursor)
-        self._name_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        top_bar.addWidget(self._name_label)
+        self._name_label.setCursor(Qt.CursorShape.SizeAllCursor)
+        title_bar.addWidget(self._name_label, stretch=1)
+
+        self._size_label = QLabel()
+        self._size_label.setStyleSheet("color: #aaa; font-size: 10px; padding: 2px 4px;")
+        title_bar.addWidget(self._size_label)
 
         self._remove_btn = QPushButton("X")
-        self._remove_btn.setFixedSize(24, 24)
+        self._remove_btn.setFixedSize(22, 22)
         self._remove_btn.setStyleSheet(
             "QPushButton { background: #e74c3c; color: #fff; border: none; "
-            "border-radius: 4px; font-weight: bold; font-size: 11px; }"
+            "border-radius: 4px; font-weight: bold; font-size: 10px; }"
             "QPushButton:hover { background: #c0392b; }"
         )
         self._remove_btn.clicked.connect(lambda: self.remove_requested.emit(self.index))
-        top_bar.addWidget(self._remove_btn)
+        title_bar.addWidget(self._remove_btn)
 
-        layout.addLayout(top_bar)
+        layout.addLayout(title_bar)
 
-        # --- Feed preview (compact placeholder or actual frame) ---
+        # Feed area
         self._feed_label = QLabel()
         self._feed_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._feed_label.setStyleSheet("color: #555; font-size: 12px;")
         self._feed_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout.addWidget(self._feed_label, stretch=1)
 
-        # --- Bottom bar: size label + resize handle area ---
-        bottom_bar = QHBoxLayout()
-        bottom_bar.setContentsMargins(0, 0, 0, 0)
-        bottom_bar.setSpacing(4)
+        # Drag/resize state
+        self._dragging = False
+        self._resize_zone = ZONE_NONE
+        self._drag_start = None
+        self._drag_rect = QRect()
 
-        self._pos_label = QLabel("1x1")
-        self._pos_label.setStyleSheet("color: #888; font-size: 10px; padding: 2px 4px;")
-        bottom_bar.addWidget(self._pos_label)
-        bottom_bar.addStretch()
+    def update_size_label(self) -> None:
+        geo = self.geometry()
+        self._size_label.setText(f"{geo.width()}x{geo.height()}")
 
-        # Resize handle area — an invisible widget that catches mouse events
-        self._resize_area = QLabel()
-        self._resize_area.setFixedSize(self.RESIZE_HANDLE_SIZE, self.RESIZE_HANDLE_SIZE)
-        self._resize_area.setCursor(Qt.CursorShape.SizeFDiagCursor)
-        self._resize_area.setStyleSheet("background: #2ecc71; border-radius: 2px;")
-        self._resize_area.mousePressEvent = self._resize_press
-        self._resize_area.mouseMoveEvent = self._resize_move
-        self._resize_area.mouseReleaseEvent = self._resize_release
-        bottom_bar.addWidget(self._resize_area)
+    # -- Hit testing for resize zones --
 
-        layout.addLayout(bottom_bar)
+    def _get_resize_zone(self, pos) -> int:
+        """Determine which resize zone a mouse position is in."""
+        w, h = self.width(), self.height()
+        x, y = pos.x(), pos.y()
 
-        # Resize drag state
-        self._resizing = False
-        self._resize_start_cell = QPoint()
-        self._resize_cell_delta = QPoint(0, 0)
+        on_left = x <= RESIZE_MARGIN
+        on_right = x >= w - RESIZE_MARGIN
+        on_top = y <= RESIZE_MARGIN
+        on_bottom = y >= h - RESIZE_MARGIN
 
-    def update_position_label(self, rowspan: int, colspan: int) -> None:
-        self._pos_label.setText(f"{rowspan}x{colspan}")
+        if on_top and on_left:
+            return ZONE_TOPLEFT
+        if on_top and on_right:
+            return ZONE_TOPRIGHT
+        if on_bottom and on_left:
+            return ZONE_BOTTOMLEFT
+        if on_bottom and on_right:
+            return ZONE_BOTTOMRIGHT
+        if on_left:
+            return ZONE_LEFT
+        if on_right:
+            return ZONE_RIGHT
+        if on_top:
+            return ZONE_TOP
+        if on_bottom:
+            return ZONE_BOTTOM
 
-    # -- Resize handle events --
+        return ZONE_NONE
 
-    def _resize_press(self, event: QMouseEvent) -> None:
+    def _zone_cursor(self, zone: int):
+        cursors = {
+            ZONE_TOP: Qt.CursorShape.SizeVerCursor,
+            ZONE_BOTTOM: Qt.CursorShape.SizeVerCursor,
+            ZONE_LEFT: Qt.CursorShape.SizeHorCursor,
+            ZONE_RIGHT: Qt.CursorShape.SizeHorCursor,
+            ZONE_TOPLEFT: Qt.CursorShape.SizeFDiagCursor,
+            ZONE_BOTTOMRIGHT: Qt.CursorShape.SizeFDiagCursor,
+            ZONE_TOPRIGHT: Qt.CursorShape.SizeBDiagCursor,
+            ZONE_BOTTOMLEFT: Qt.CursorShape.SizeBDiagCursor,
+        }
+        return cursors.get(zone, Qt.CursorShape.ArrowCursor)
+
+    # -- Mouse events --
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._dragging:
+            # Track drag
+            if self._resize_zone != ZONE_NONE:
+                self._handle_resize_move(event)
+            else:
+                self._handle_drag_move(event)
+            event.accept()
+            return
+
+        # Update cursor based on zone
+        zone = self._get_resize_zone(event.position().toPoint())
+        self.setCursor(self._zone_cursor(zone))
+        super().mouseMoveEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self._resizing = True
-            self._resize_cell_delta = QPoint(0, 0)
-            self.resize_started.emit(self.index)
-            event.accept()
+            self._drag_start = event.globalPosition().toPoint()
+            self._drag_rect = self.geometry()
+            zone = self._get_resize_zone(event.position().toPoint())
 
-    def _resize_move(self, event: QMouseEvent) -> None:
-        if self._resizing:
-            # Calculate delta in pixels, we'll convert to grid cells in the edit window
-            delta = event.position().toPoint()
-            self.resize_moved.emit(delta.x(), delta.y())
-            event.accept()
+            # Only drag from title bar zone, resize from edges
+            if zone != ZONE_NONE:
+                self._resize_zone = zone
+                self._dragging = True
+            elif event.position().y() <= 30:  # title bar area
+                self._resize_zone = ZONE_NONE
+                self._dragging = True
+            else:
+                # Click in feed area — also allow drag for convenience
+                self._resize_zone = ZONE_NONE
+                self._dragging = True
 
-    def _resize_release(self, event: QMouseEvent) -> None:
-        if self._resizing:
-            self._resizing = False
-            self.resize_finished.emit(self.index)
             event.accept()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._dragging:
+            self._dragging = False
+            self._resize_zone = ZONE_NONE
+            self._drag_start = None
+            self.update_size_label()
+            self.geometry_changed.emit(self.x(), self.y(), self.width(), self.height())
+            event.accept()
+        super().mouseReleaseEvent(event)
+
+    def _handle_drag_move(self, event: QMouseEvent) -> None:
+        if self._drag_start is None:
+            return
+        delta = event.globalPosition().toPoint() - self._drag_start
+        new_x = max(0, self._drag_rect.x() + delta.x())
+        new_y = max(0, self._drag_rect.y() + delta.y())
+        self.move(new_x, new_y)
+        self.update_size_label()
+
+    def _handle_resize_move(self, event: QMouseEvent) -> None:
+        if self._drag_start is None:
+            return
+        delta = event.globalPosition().toPoint() - self._drag_start
+        r = self._drag_rect
+        x, y, w, h = r.x(), r.y(), r.width(), r.height()
+
+        zone = self._resize_zone
+        if zone in (ZONE_LEFT, ZONE_TOPLEFT, ZONE_BOTTOMLEFT):
+            new_w = max(self.minimumWidth(), w - delta.x())
+            x = r.x() + (w - new_w)
+            w = new_w
+        if zone in (ZONE_RIGHT, ZONE_TOPRIGHT, ZONE_BOTTOMRIGHT):
+            w = max(self.minimumWidth(), w + delta.x())
+        if zone in (ZONE_TOP, ZONE_TOPLEFT, ZONE_TOPRIGHT):
+            new_h = max(self.minimumHeight(), h - delta.y())
+            y = r.y() + (h - new_h)
+            h = new_h
+        if zone in (ZONE_BOTTOM, ZONE_BOTTOMLEFT, ZONE_BOTTOMRIGHT):
+            h = max(self.minimumHeight(), h + delta.y())
+
+        self.setGeometry(x, y, w, h)
+        self.update_size_label()
+
+    def stop(self) -> None:
+        pass
+
+    def __del__(self) -> None:
+        self.stop()
 
 
 # ---------------------------------------------------------------------------
@@ -197,14 +306,9 @@ class CameraEditWidget(QWidget):
 # ---------------------------------------------------------------------------
 
 class EditWindow(QMainWindow):
-    """Main edit window for visual camera layout editing.
+    """Free-form layout editor.
 
-    Features:
-    - Drag camera name bars to reorder (swap positions)
-    - Drag bottom-right handle to resize (change rowspan/colspan)
-    - Add/remove cameras
-    - Save layout to config.json
-    - Switch to view mode
+    Each camera is a freely draggable/resizable window on a dark canvas.
     """
 
     def __init__(self, config: dict, config_path: Path, readers: list[StreamReader]) -> None:
@@ -212,37 +316,28 @@ class EditWindow(QMainWindow):
         self._config = config
         self._config_path = config_path
         self._readers = readers
-        self._rows, self._cols = self._parse_layout(config.get("layout", "2x2"))
-        self._positions: list[Optional[dict]] = []
+        self._geometries: list[Optional[QRect]] = []
 
-        # Load existing positions from config
+        # Load existing geometries from config
         for cam in config["cameras"]:
-            self._positions.append(cam.get("position"))
-        while len(self._positions) < len(self._readers):
-            self._positions.append(None)
+            g = cam.get("geometry")
+            if g:
+                self._geometries.append(QRect(g["x"], g["y"], g["width"], g["height"]))
+            else:
+                self._geometries.append(None)
+        while len(self._geometries) < len(self._readers):
+            self._geometries.append(None)
 
-        self._edit_widgets: list[CameraEditWidget] = []
-        self._drag_source_index: Optional[int] = None
-        self._drag_over_index: Optional[int] = None
-
-        # Resize tracking
-        self._resizing_index: Optional[int] = None
-        self._resize_start_grid: tuple[int, int, int, int] | None = None  # row, col, rowspan, colspan
+        self._cam_widgets: list[DraggableCamera] = []
 
         self.setWindowTitle(f"Edit Layout — {config.get('title', 'Camera Grid')}")
         self.setStyleSheet("background-color: #0d0d1a;")
-        self.resize(1200, 800)
+        self.resize(1400, 900)
 
         self._setup_ui()
-        self._build_edit_grid()
 
-    # -- helpers --
-
-    def _parse_layout(self, layout: str) -> tuple[int, int]:
-        parts = layout.lower().split("x")
-        return int(parts[0].strip()), int(parts[1].strip())
-
-    # -- UI setup --
+        # Set up the canvas with initial positions
+        self._build_canvas()
 
     def _setup_ui(self) -> None:
         central = QWidget()
@@ -264,41 +359,32 @@ class EditWindow(QMainWindow):
         toolbar_layout.addWidget(title_label)
         toolbar_layout.addStretch()
 
-        toolbar_layout.addWidget(self._make_label("Grid:"))
-        self._grid_size_combo = QComboBox()
-        self._grid_size_combo.addItems(["1x1", "2x2", "3x3", "2x3", "3x2", "4x4", "5x5", "6x6"])
-        self._grid_size_combo.setCurrentText(f"{self._rows}x{self._cols}")
-        self._grid_size_combo.currentTextChanged.connect(self._on_grid_size_changed)
-        self._grid_size_combo.setStyleSheet(
-            "QComboBox { background: #2a2a4a; color: #ddd; border: none; "
-            "border-radius: 4px; padding: 4px 8px; }"
-            "QComboBox::drop-down { border: none; }"
-        )
-        toolbar_layout.addWidget(self._grid_size_combo)
-        toolbar_layout.addSpacing(16)
-
-        add_btn = self._make_button("+ Add Camera", "#2ecc71", "#27ae60")
+        add_btn = self._make_btn("+ Add Camera", "#2ecc71", "#27ae60")
         add_btn.clicked.connect(self._add_camera)
         toolbar_layout.addWidget(add_btn)
+
+        auto_btn = self._make_btn("Auto Arrange", "#f39c12", "#e67e22")
+        auto_btn.clicked.connect(self._auto_arrange)
+        toolbar_layout.addWidget(auto_btn)
+
         toolbar_layout.addStretch()
 
-        save_btn = self._make_button("Save Layout", "#3498db", "#2980b9")
+        save_btn = self._make_btn("Save Layout", "#3498db", "#2980b9")
         save_btn.clicked.connect(self._save_layout)
         toolbar_layout.addWidget(save_btn)
 
-        view_btn = self._make_button("View Mode", "#9b59b6", "#8e44ad")
+        view_btn = self._make_btn("View Mode", "#9b59b6", "#8e44ad")
         view_btn.clicked.connect(self.close)
         toolbar_layout.addWidget(view_btn)
 
         main_layout.addWidget(toolbar)
 
-        # Grid container
-        self._grid_container = QWidget()
-        self._grid_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self._grid_layout = QGridLayout(self._grid_container)
-        self._grid_layout.setSpacing(4)
-        self._grid_layout.setContentsMargins(8, 8, 8, 8)
-        main_layout.addWidget(self._grid_container, stretch=1)
+        # Canvas
+        self._canvas = QWidget()
+        self._canvas.setStyleSheet("background-color: #0d0d1a;")
+        self._canvas.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._canvas.setAcceptDrops(True)
+        main_layout.addWidget(self._canvas, stretch=1)
 
         # Status bar
         status = QWidget()
@@ -307,19 +393,13 @@ class EditWindow(QMainWindow):
         status_layout = QHBoxLayout(status)
         status_layout.setContentsMargins(12, 4, 12, 4)
         self._status_label = QLabel(
-            "Drag camera name bars to reorder. "
-            "Drag green resize handle (bottom-right) to enlarge cameras."
+            "Drag by title bar to move. Drag any edge or corner to resize."
         )
         self._status_label.setStyleSheet("color: #888; font-size: 12px;")
         status_layout.addWidget(self._status_label)
         main_layout.addWidget(status)
 
-    def _make_label(self, text: str) -> QLabel:
-        lbl = QLabel(text)
-        lbl.setStyleSheet("color: #aaa; font-size: 12px;")
-        return lbl
-
-    def _make_button(self, text: str, bg: str, hover: str) -> QPushButton:
+    def _make_btn(self, text: str, bg: str, hover: str) -> QPushButton:
         btn = QPushButton(text)
         btn.setStyleSheet(
             f"QPushButton {{ background: {bg}; color: #fff; border: none; "
@@ -328,191 +408,72 @@ class EditWindow(QMainWindow):
         )
         return btn
 
-    # -- Grid building --
-
-    def _build_edit_grid(self) -> None:
-        """Rebuild the edit grid from current positions."""
-        for ew in self._edit_widgets:
+    def _build_canvas(self) -> None:
+        """Place all camera widgets on the canvas at their positions."""
+        for cw in self._cam_widgets:
             try:
-                ew.deleteLater()
+                cw.deleteLater()
             except Exception:
                 pass
-        self._edit_widgets.clear()
+        self._cam_widgets.clear()
 
-        for i in reversed(range(self._grid_layout.count())):
-            item = self._grid_layout.itemAt(i)
-            if item and item.widget():
-                item.widget().deleteLater()
+        canvas_w = max(self._canvas.width(), 1200)
+        canvas_h = max(self._canvas.height(), 700)
+        cx, cy = 30, 20  # starting offset
 
-        max_slots = self._rows * self._cols
-        cameras_to_show = self._readers[:max_slots]
-        occupied: set[tuple[int, int]] = set()
+        for idx, reader in enumerate(self._readers):
+            geo = self._geometries[idx] if idx < len(self._geometries) else None
+            if geo is None:
+                geo = QRect(cx, cy, 400, 300)
+                cx += 420
+                if cx > canvas_w - 400:
+                    cx = 30
+                    cy += 320
+                self._geometries[idx] = geo
 
-        for idx, reader in enumerate(cameras_to_show):
-            pos = self._positions[idx] if idx < len(self._positions) else None
+            cw = DraggableCamera(reader, idx, fps=self._config.get("fps", 15), parent=self._canvas)
+            cw.setGeometry(geo)
+            cw.geometry_changed.connect(self._on_geometry_changed)
+            cw.remove_requested.connect(self._remove_camera)
+            cw.show()
+            cw.update_size_label()
+            self._cam_widgets.append(cw)
 
-            if pos and "row" in pos and "col" in pos:
-                row = min(pos["row"], self._rows - 1)
-                col = min(pos["col"], self._cols - 1)
-                rowspan = min(pos.get("rowspan", 1), self._rows - row)
-                colspan = min(pos.get("colspan", 1), self._cols - col)
-            else:
-                # Find first free cell
-                placed = False
-                for r in range(self._rows):
-                    for c in range(self._cols):
-                        if (r, c) not in occupied:
-                            row, col, rowspan, colspan = r, c, 1, 1
-                            placed = True
-                            break
-                    if placed:
-                        break
+    def _on_geometry_changed(self, x: int, y: int, w: int, h: int) -> None:
+        """Track geometry when a camera is moved/resized."""
+        # Find which widget emitted this
+        sender = self.sender()
+        if sender and isinstance(sender, DraggableCamera):
+            idx = sender.index
+            if idx < len(self._geometries):
+                self._geometries[idx] = QRect(x, y, w, h)
 
-            for r in range(row, row + rowspan):
-                for c in range(col, col + colspan):
-                    occupied.add((r, c))
-
-            ew = CameraEditWidget(reader, idx, fps=self._config.get("fps", 15))
-            ew.remove_requested.connect(self._remove_camera)
-            ew.resize_started.connect(self._on_resize_start)
-            ew.resize_moved.connect(self._on_resize_move)
-            ew.resize_finished.connect(self._on_resize_finish)
-
-            # Wire drag on name label
-            ew._name_label.mousePressEvent = lambda e, i=idx: self._on_drag_start(e, i)
-            ew._name_label.mouseMoveEvent = self._on_drag_move
-            ew._name_label.mouseReleaseEvent = self._on_drag_end
-
-            self._grid_layout.addWidget(ew, row, col, rowspan, colspan)
-            self._edit_widgets.append(ew)
-
-        # Fill empty cells
-        for r in range(self._rows):
-            for c in range(self._cols):
-                if (r, c) not in occupied:
-                    spacer = QLabel()
-                    spacer.setStyleSheet("background-color: #0d0d1a; border: 1px dashed #2a2a4a; border-radius: 4px;")
-                    self._grid_layout.addWidget(spacer, r, c)
-
-        self._update_position_labels()
-
-    def _update_position_labels(self) -> None:
-        for i, ew in enumerate(self._edit_widgets):
-            idx = self._grid_layout.indexOf(ew)
-            if idx >= 0:
-                info = self._grid_layout.getItemPosition(idx)
-                _, _, rowspan, colspan = info
-                ew.update_position_label(rowspan, colspan)
-
-    # -- grid size --
-
-    def _on_grid_size_changed(self, layout: str) -> None:
-        self._rows, self._cols = self._parse_layout(layout)
-        for i in range(len(self._positions)):
-            pos = self._positions[i]
-            if pos and (pos["row"] >= self._rows or pos["col"] >= self._cols):
-                self._positions[i] = None
-        self._build_edit_grid()
-        self._status_label.setText(f"Grid changed to {layout}")
-
-    # -- Drag to reorder --
-
-    def _on_drag_start(self, event: QMouseEvent, index: int) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._drag_source_index = index
-            event.accept()
-
-    def _on_drag_move(self, event: QMouseEvent) -> None:
-        if self._drag_source_index is None:
+    def _auto_arrange(self) -> None:
+        """Auto-arrange all cameras in a grid on the canvas."""
+        count = len(self._readers)
+        if count == 0:
             return
-        pos = event.globalPosition().toPoint()
-        widget_under = QApplication.widgetAt(pos)
+        canvas_w = max(self._canvas.width(), 1200)
+        canvas_h = max(self._canvas.height(), 700)
+        margin = 20
 
-        target_index = None
-        for i, ew in enumerate(self._edit_widgets):
-            if ew == widget_under or ew.isAncestorOf(widget_under):
-                target_index = i
-                break
+        cols = max(1, int((canvas_w / canvas_h) * (count ** 0.5)))
+        cols = min(cols, count)
+        rows = (count + cols - 1) // cols
 
-        if target_index is not None and target_index != self._drag_source_index:
-            self._drag_over_index = target_index
-            for i, ew in enumerate(self._edit_widgets):
-                if i == target_index:
-                    ew.setStyleSheet("background-color: #1a1a2e; border: 3px solid #f1c40f; border-radius: 6px;")
-                else:
-                    ew.setStyleSheet("background-color: #1a1a2e; border: 2px solid #2ecc71; border-radius: 6px;")
+        cell_w = (canvas_w - margin * 2) // cols
+        cell_h = (canvas_h - margin * 2) // rows
 
-    def _on_drag_end(self, event: QMouseEvent) -> None:
-        if self._drag_source_index is None:
-            return
+        for i in range(count):
+            r = i // cols
+            c = i % cols
+            geo = QRect(margin + c * cell_w, margin + r * cell_h, cell_w, cell_h)
+            self._geometries[i] = geo
+            if i < len(self._cam_widgets):
+                self._cam_widgets[i].setGeometry(geo)
+                self._cam_widgets[i].update_size_label()
 
-        source = self._drag_source_index
-        target = self._drag_over_index
-
-        if target is not None and source != target and target < len(self._readers) and source < len(self._readers):
-            # Swap positions and readers
-            self._readers[source], self._readers[target] = self._readers[target], self._readers[source]
-            self._positions[source], self._positions[target] = self._positions[target], self._positions[source]
-            self._build_edit_grid()
-            self._status_label.setText("Camera reordered")
-
-        # Reset visual
-        for ew in self._edit_widgets:
-            ew.setStyleSheet("background-color: #1a1a2e; border: 2px solid #2ecc71; border-radius: 6px;")
-
-        self._drag_source_index = None
-        self._drag_over_index = None
-
-    # -- Resize --
-
-    def _on_resize_start(self, index: int) -> None:
-        self._resizing_index = index
-        # Find current grid position of this camera
-        if index < len(self._edit_widgets):
-            ew = self._edit_widgets[index]
-            idx = self._grid_layout.indexOf(ew)
-            if idx >= 0:
-                info = self._grid_layout.getItemPosition(idx)
-                self._resize_start_grid = info  # row, col, rowspan, colspan
-
-    def _on_resize_move(self, dx: int, dy: int) -> None:
-        """Handle resize handle drag — convert pixel delta to grid cells."""
-        if self._resizing_index is None or self._resize_start_grid is None:
-            return
-
-        # Calculate how many pixels per grid cell in this widget
-        ew = self._edit_widgets[self._resizing_index]
-        if not ew:
-            return
-
-        cell_w = max(ew.width() // max(self._resize_start_grid[3], 1), 20)
-        cell_h = max(ew.height() // max(self._resize_start_grid[2], 1), 20)
-
-        # Delta in grid cells (both positive = enlarging)
-        dc = max(dx // cell_w, 0)
-        dr = max(dy // cell_h, 0)
-
-        row, col, rspan, cspan = self._resize_start_grid
-        new_rspan = min(rspan + dr, self._rows - row)
-        new_cspan = min(cspan + dc, self._cols - col)
-
-        # Apply directly to position store
-        pos = self._positions[self._resizing_index] or {}
-        pos["row"] = row
-        pos["col"] = col
-        pos["rowspan"] = new_rspan
-        pos["colspan"] = new_cspan
-        self._positions[self._resizing_index] = pos
-
-        # Rebuild grid
-        self._build_edit_grid()
-
-    def _on_resize_finish(self, index: int) -> None:
-        self._resizing_index = None
-        self._resize_start_grid = None
-        self._status_label.setText("Camera resized — remember to Save Layout")
-
-    # -- Add / Remove --
+        self._status_label.setText(f"Auto-arranged {count} cameras in {rows}x{cols}")
 
     def _add_camera(self) -> None:
         dialog = CameraDialog(parent=self)
@@ -529,9 +490,9 @@ class EditWindow(QMainWindow):
             )
             reader.start(fps_limit=self._config.get("fps", 15))
             self._readers.append(reader)
-            self._positions.append(None)
+            self._geometries.append(None)
 
-            self._build_edit_grid()
+            self._build_canvas()
             self._status_label.setText(f"Added camera: {data['name']}")
 
     def _remove_camera(self, index: int) -> None:
@@ -547,37 +508,32 @@ class EditWindow(QMainWindow):
         if reply == QMessageBox.StandardButton.Yes:
             self._readers[index].stop()
             self._readers.pop(index)
-            self._positions.pop(index)
-            self._build_edit_grid()
+            self._geometries.pop(index)
+            self._build_canvas()
             self._status_label.setText("Camera removed")
 
-    # -- Save --
-
     def _save_layout(self) -> None:
-        """Save current camera list and positions back to config.json."""
+        """Save camera list and geometries back to config.json."""
         cameras_data = []
         for i, reader in enumerate(self._readers):
-            pos = self._positions[i] if i < len(self._positions) else None
-            # Validate position bounds
-            position = None
-            if pos and "row" in pos and "col" in pos:
-                row = min(pos["row"], self._rows - 1)
-                col = min(pos["col"], self._cols - 1)
-                rowspan = min(pos.get("rowspan", 1), self._rows - row)
-                colspan = min(pos.get("colspan", 1), self._cols - col)
-                position = {"row": row, "col": col, "rowspan": rowspan, "colspan": colspan}
-
+            geo = self._geometries[i] if i < len(self._geometries) else None
             cam_entry = {
                 "name": reader.name,
                 "url": reader.url,
                 "protocol": reader.protocol,
             }
-            if position:
-                cam_entry["position"] = position
+            if geo:
+                cam_entry["geometry"] = {
+                    "x": geo.x(),
+                    "y": geo.y(),
+                    "width": geo.width(),
+                    "height": geo.height(),
+                }
             cameras_data.append(cam_entry)
 
         self._config["cameras"] = cameras_data
-        self._config["layout"] = f"{self._rows}x{self._cols}"
+        # Remove grid layout field, not relevant for freeform
+        self._config.pop("layout", None)
 
         try:
             if self._config_path.exists():
