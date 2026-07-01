@@ -64,7 +64,7 @@ def test_import_modules():
     from src.config import ConfigError, load, find_config, validate, CONFIG_PATH
     from src.stream_reader import StreamReader
     from src.camera_widget import CameraWidget
-    from src.freeform_view import FreeformView, auto_arrange
+    from src.freeform_view import FreeformView
     from src.edit_window import EditWindow, DraggableCamera, CameraDialog
     from src.main import CameraGridWindow, main
     print("[PASS] All modules import successfully")

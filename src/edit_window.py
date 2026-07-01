@@ -3,7 +3,7 @@ Edit Window — free-form visual layout editor.
 
 Each camera is a freely draggable, resizable window on a canvas.
 Drag by the title bar, resize from any edge or corner.
-Positions are saved back as pixel geometry (x, y, w, h).
+Positions scale proportionally when the window is resized.
 """
 
 import json
@@ -12,7 +12,7 @@ import shutil
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QRect, Signal
+from PySide6.QtCore import Qt, QRect, QSize, Signal
 from PySide6.QtGui import QMouseEvent, QResizeEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -100,7 +100,7 @@ class DraggableCamera(QWidget):
     """A camera window that can be freely dragged and resized.
 
     Drag by the title bar. Resize from any edge or corner (8 zones).
-    Emits signals on geometry changes so the edit window can track positions.
+    Emits a signal when geometry changes so the edit window can save.
     """
 
     geometry_changed = Signal(int, int, int, int)  # x, y, w, h
@@ -172,7 +172,6 @@ class DraggableCamera(QWidget):
     # -- Hit testing for resize zones --
 
     def _get_resize_zone(self, pos) -> int:
-        """Determine which resize zone a mouse position is in."""
         w, h = self.width(), self.height()
         x, y = pos.x(), pos.y()
 
@@ -197,7 +196,6 @@ class DraggableCamera(QWidget):
             return ZONE_TOP
         if on_bottom:
             return ZONE_BOTTOM
-
         return ZONE_NONE
 
     def _zone_cursor(self, zone: int):
@@ -217,7 +215,6 @@ class DraggableCamera(QWidget):
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._dragging:
-            # Track drag
             if self._resize_zone != ZONE_NONE:
                 self._handle_resize_move(event)
             else:
@@ -225,7 +222,6 @@ class DraggableCamera(QWidget):
             event.accept()
             return
 
-        # Update cursor based on zone
         zone = self._get_resize_zone(event.position().toPoint())
         self.setCursor(self._zone_cursor(zone))
         super().mouseMoveEvent(event)
@@ -236,7 +232,6 @@ class DraggableCamera(QWidget):
             self._drag_rect = self.geometry()
             zone = self._get_resize_zone(event.position().toPoint())
 
-            # Only drag from title bar zone, resize from edges
             if zone != ZONE_NONE:
                 self._resize_zone = zone
                 self._dragging = True
@@ -244,10 +239,9 @@ class DraggableCamera(QWidget):
                 self._resize_zone = ZONE_NONE
                 self._dragging = True
             else:
-                # Click in feed area — also allow drag for convenience
+                # Click in feed — also allow drag for convenience
                 self._resize_zone = ZONE_NONE
                 self._dragging = True
-
             event.accept()
         super().mousePressEvent(event)
 
@@ -309,34 +303,39 @@ class EditWindow(QMainWindow):
     """Free-form layout editor.
 
     Each camera is a freely draggable/resizable window on a dark canvas.
+    Positions scale proportionally on window resize.
+    Emits 'saved' signal when layout is saved, and 'closing' when window closes.
     """
+
+    saved = Signal()      # layout was saved to disk
+    closing = Signal()    # window is closing (switch back to view)
 
     def __init__(self, config: dict, config_path: Path, readers: list[StreamReader]) -> None:
         super().__init__()
         self._config = config
         self._config_path = config_path
         self._readers = readers
-        self._geometries: list[Optional[QRect]] = []
+        self._cam_widgets: list[DraggableCamera] = []
+
+        # Store geometries relative to a reference canvas size for responsive scaling
+        self._reference_size = QSize(1400, 900)
+        self._base_geometries: list[QRect] = []
 
         # Load existing geometries from config
         for cam in config["cameras"]:
             g = cam.get("geometry")
             if g:
-                self._geometries.append(QRect(g["x"], g["y"], g["width"], g["height"]))
+                self._base_geometries.append(QRect(g["x"], g["y"], g["width"], g["height"]))
             else:
-                self._geometries.append(None)
-        while len(self._geometries) < len(self._readers):
-            self._geometries.append(None)
-
-        self._cam_widgets: list[DraggableCamera] = []
+                self._base_geometries.append(QRect(20, 20 + len(self._base_geometries) * 30, 400, 300))
+        while len(self._base_geometries) < len(self._readers):
+            self._base_geometries.append(QRect(20, 20 + len(self._base_geometries) * 30, 400, 300))
 
         self.setWindowTitle(f"Edit Layout — {config.get('title', 'Camera Grid')}")
         self.setStyleSheet("background-color: #0d0d1a;")
         self.resize(1400, 900)
 
         self._setup_ui()
-
-        # Set up the canvas with initial positions
         self._build_canvas()
 
     def _setup_ui(self) -> None:
@@ -409,7 +408,7 @@ class EditWindow(QMainWindow):
         return btn
 
     def _build_canvas(self) -> None:
-        """Place all camera widgets on the canvas at their positions."""
+        """Place camera widgets on the canvas at their scaled positions."""
         for cw in self._cam_widgets:
             try:
                 cw.deleteLater()
@@ -417,44 +416,79 @@ class EditWindow(QMainWindow):
                 pass
         self._cam_widgets.clear()
 
-        canvas_w = max(self._canvas.width(), 1200)
-        canvas_h = max(self._canvas.height(), 700)
-        cx, cy = 30, 20  # starting offset
+        canvas_w = max(self._canvas.width(), 800)
+        canvas_h = max(self._canvas.height(), 600)
+
+        # Scale base geometries to current canvas size
+        scale_x = canvas_w / max(self._reference_size.width(), 1)
+        scale_y = canvas_h / max(self._reference_size.height(), 1)
 
         for idx, reader in enumerate(self._readers):
-            geo = self._geometries[idx] if idx < len(self._geometries) else None
-            if geo is None:
-                geo = QRect(cx, cy, 400, 300)
-                cx += 420
-                if cx > canvas_w - 400:
-                    cx = 30
-                    cy += 320
-                self._geometries[idx] = geo
+            base = self._base_geometries[idx] if idx < len(self._base_geometries) else QRect(20, 20, 400, 300)
+
+            scaled = QRect(
+                int(base.x() * scale_x),
+                int(base.y() * scale_y),
+                int(base.width() * scale_x),
+                int(base.height() * scale_y),
+            )
 
             cw = DraggableCamera(reader, idx, fps=self._config.get("fps", 15), parent=self._canvas)
-            cw.setGeometry(geo)
+            cw.setGeometry(scaled)
             cw.geometry_changed.connect(self._on_geometry_changed)
             cw.remove_requested.connect(self._remove_camera)
             cw.show()
             cw.update_size_label()
             self._cam_widgets.append(cw)
 
+        self._status_label.setText(
+            f"{len(self._readers)} cameras — drag to move, edges to resize"
+        )
+
     def _on_geometry_changed(self, x: int, y: int, w: int, h: int) -> None:
-        """Track geometry when a camera is moved/resized."""
-        # Find which widget emitted this
+        """Update base geometry when a camera is moved/resized (normalized to reference)."""
         sender = self.sender()
         if sender and isinstance(sender, DraggableCamera):
             idx = sender.index
-            if idx < len(self._geometries):
-                self._geometries[idx] = QRect(x, y, w, h)
+            if idx < len(self._base_geometries):
+                # Store in base coordinates (relative to reference_size)
+                canvas_w = max(self._canvas.width(), 1)
+                canvas_h = max(self._canvas.height(), 1)
+                scale_x = canvas_w / max(self._reference_size.width(), 1)
+                scale_y = canvas_h / max(self._reference_size.height(), 1)
+
+                self._base_geometries[idx] = QRect(
+                    int(x / scale_x) if scale_x != 0 else x,
+                    int(y / scale_y) if scale_y != 0 else y,
+                    int(w / scale_x) if scale_x != 0 else w,
+                    int(h / scale_y) if scale_y != 0 else h,
+                )
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        """Scale all cameras proportionally on window resize."""
+        super().resizeEvent(event)
+        if not event.oldSize().isValid():
+            return  # First show, _build_canvas handles it
+
+        # Update base geometries from current widget positions before rebuilding
+        old_w = max(self._canvas.width() if hasattr(self, '_canvas') else event.oldSize().width(), 1)
+        old_h = max(self._canvas.height() if hasattr(self, '_canvas') else event.oldSize().height(), 1)
+        ref_w = max(self._reference_size.width(), 1)
+        ref_h = max(self._reference_size.height(), 1)
+
+        # The base geometries are in reference coordinates.
+        # Current canvas size vs reference gives us the scale.
+        # But after rebuilding, the reference should stay the same so positions
+        # map correctly. So we rebuild with the same reference.
+        self._build_canvas()
 
     def _auto_arrange(self) -> None:
         """Auto-arrange all cameras in a grid on the canvas."""
         count = len(self._readers)
         if count == 0:
             return
-        canvas_w = max(self._canvas.width(), 1200)
-        canvas_h = max(self._canvas.height(), 700)
+        canvas_w = self._reference_size.width()
+        canvas_h = self._reference_size.height()
         margin = 20
 
         cols = max(1, int((canvas_w / canvas_h) * (count ** 0.5)))
@@ -467,12 +501,11 @@ class EditWindow(QMainWindow):
         for i in range(count):
             r = i // cols
             c = i % cols
-            geo = QRect(margin + c * cell_w, margin + r * cell_h, cell_w, cell_h)
-            self._geometries[i] = geo
-            if i < len(self._cam_widgets):
-                self._cam_widgets[i].setGeometry(geo)
-                self._cam_widgets[i].update_size_label()
+            self._base_geometries[i] = QRect(
+                margin + c * cell_w, margin + r * cell_h, cell_w, cell_h
+            )
 
+        self._build_canvas()
         self._status_label.setText(f"Auto-arranged {count} cameras in {rows}x{cols}")
 
     def _add_camera(self) -> None:
@@ -490,7 +523,11 @@ class EditWindow(QMainWindow):
             )
             reader.start(fps_limit=self._config.get("fps", 15))
             self._readers.append(reader)
-            self._geometries.append(None)
+
+            # Auto-position new camera
+            cx = 20 + (len(self._readers) % 4) * 30
+            cy = 20 + (len(self._readers) % 4) * 30
+            self._base_geometries.append(QRect(cx, cy, 400, 300))
 
             self._build_canvas()
             self._status_label.setText(f"Added camera: {data['name']}")
@@ -508,45 +545,57 @@ class EditWindow(QMainWindow):
         if reply == QMessageBox.StandardButton.Yes:
             self._readers[index].stop()
             self._readers.pop(index)
-            self._geometries.pop(index)
+            # Reorder base geometries: shift remaining ones left
+            self._base_geometries.pop(index)
             self._build_canvas()
             self._status_label.setText("Camera removed")
 
     def _save_layout(self) -> None:
-        """Save camera list and geometries back to config.json."""
+        """Save camera list and geometries back to config.json.
+
+        Stores geometries at reference scale so they load correctly
+        regardless of canvas size at save time.
+        """
         cameras_data = []
         for i, reader in enumerate(self._readers):
-            geo = self._geometries[i] if i < len(self._geometries) else None
+            base = self._base_geometries[i] if i < len(self._base_geometries) else QRect(20, 20, 400, 300)
             cam_entry = {
                 "name": reader.name,
                 "url": reader.url,
                 "protocol": reader.protocol,
             }
-            if geo:
-                cam_entry["geometry"] = {
-                    "x": geo.x(),
-                    "y": geo.y(),
-                    "width": geo.width(),
-                    "height": geo.height(),
-                }
+            cam_entry["geometry"] = {
+                "x": base.x(),
+                "y": base.y(),
+                "width": base.width(),
+                "height": base.height(),
+            }
             cameras_data.append(cam_entry)
 
         self._config["cameras"] = cameras_data
-        # Remove grid layout field, not relevant for freeform
-        self._config.pop("layout", None)
 
         try:
-            if self._config_path.exists():
-                backup = self._config_path.with_suffix(".json.bak")
-                shutil.copy2(self._config_path, backup)
-
-            with open(self._config_path, "w") as f:
+            # Write to file atomically via temp + rename
+            tmp_path = self._config_path.with_suffix(".json.tmp")
+            with open(tmp_path, "w") as f:
                 json.dump(self._config, f, indent=2)
+            tmp_path.replace(self._config_path)
 
             self._status_label.setText(f"Layout saved to {self._config_path.name}")
             logger.info("Layout saved to %s", self._config_path)
+
+            # Create a backup
+            try:
+                backup = self._config_path.with_suffix(".json.bak")
+                shutil.copy2(self._config_path, backup)
+            except Exception:
+                pass
+
+            self.saved.emit()
         except Exception as e:
             QMessageBox.critical(self, "Save Error", f"Failed to save config:\n{e}")
 
     def closeEvent(self, event) -> None:
+        """Emit closing signal so main window reloads the view."""
+        self.closing.emit()
         super().closeEvent(event)

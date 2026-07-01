@@ -16,8 +16,9 @@ Controls:
 import logging
 import sys
 from pathlib import Path
+from typing import Optional
 
-from PySide6.QtCore import Qt, QRect
+from PySide6.QtCore import QRect
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QMainWindow, QPushButton, QVBoxLayout, QWidget
 
 from .config import ConfigError, find_config, load
@@ -36,7 +37,7 @@ class CameraGridWindow(QMainWindow):
         self._config = config
         self._config_path = config_path
         self._readers: list[StreamReader] = []
-        self._edit_open = False
+        self._edit_window: Optional[EditWindow] = None
         self._setup_window()
         self._setup_cameras()
         self._setup_view()
@@ -44,7 +45,6 @@ class CameraGridWindow(QMainWindow):
     def _setup_window(self) -> None:
         self.setWindowTitle(self._config["title"])
         self.setStyleSheet("background-color: #0d0d1a;")
-
         if self._config.get("fullscreen", False):
             self.showFullScreen()
         else:
@@ -60,15 +60,16 @@ class CameraGridWindow(QMainWindow):
             reader.start(fps_limit=self._config.get("fps", 15))
             self._readers.append(reader)
 
-    def _setup_view(self) -> None:
-        """Build the freeform view with geometries from config."""
-        geometries = []
-        for cam in self._config["cameras"]:
-            g = cam.get("geometry")
-            if g:
-                geometries.append(QRect(g["x"], g["y"], g["width"], g["height"]))
-            else:
-                geometries.append(None)
+    def _setup_view(self, geometries: Optional[list] = None) -> None:
+        """Build or rebuild the freeform view."""
+        if geometries is None:
+            geometries = []
+            for cam in self._config["cameras"]:
+                g = cam.get("geometry")
+                if g:
+                    geometries.append(QRect(g["x"], g["y"], g["width"], g["height"]))
+                else:
+                    geometries.append(None)
 
         self._view = FreeformView(
             cameras=self._readers,
@@ -76,7 +77,6 @@ class CameraGridWindow(QMainWindow):
             geometries=geometries,
         )
 
-        # Wrap in a central widget with edit button bar
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -104,23 +104,27 @@ class CameraGridWindow(QMainWindow):
         self.setCentralWidget(central)
 
     def _open_edit_window(self) -> None:
-        if self._edit_open:
+        if self._edit_window is not None:
+            self._edit_window.raise_()
+            self._edit_window.activateWindow()
             return
-        self._edit_open = True
 
         self._edit_window = EditWindow(self._config, self._config_path, self._readers)
+        self._edit_window.closing.connect(self._on_edit_closing)
         self._edit_window.show()
-        self._edit_window.destroyed.connect(self._on_edit_closed)
 
-    def _on_edit_closed(self) -> None:
-        """Reload view when edit window closes."""
-        self._edit_open = False
+    def _on_edit_closing(self) -> None:
+        """Edit window closed — reload the view config and rebuild."""
+        self._edit_window = None
 
+        # Reload config from disk (edit window may have saved)
         try:
             self._config = load(self._config_path)
         except Exception as e:
             logger.warning("Could not reload config: %s", e)
+            return
 
+        # Extract geometries from refreshed config
         geometries = []
         for cam in self._config["cameras"]:
             g = cam.get("geometry")
@@ -130,38 +134,7 @@ class CameraGridWindow(QMainWindow):
                 geometries.append(None)
 
         self.setWindowTitle(self._config["title"])
-
-        self._view = FreeformView(
-            cameras=self._readers,
-            fps=self._config.get("fps", 15),
-            geometries=geometries,
-        )
-
-        central = QWidget()
-        layout = QVBoxLayout(central)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-
-        edit_bar = QWidget()
-        edit_bar.setFixedHeight(36)
-        edit_bar.setStyleSheet("background-color: #14142a; border-bottom: 1px solid #2a2a4a;")
-        bar_layout = QHBoxLayout(edit_bar)
-        bar_layout.setContentsMargins(8, 2, 8, 2)
-
-        edit_btn = QPushButton("Edit Layout")
-        edit_btn.setStyleSheet(
-            "QPushButton { background: #9b59b6; color: #fff; border: none; "
-            "border-radius: 4px; padding: 4px 16px; font-weight: bold; font-size: 12px; }"
-            "QPushButton:hover { background: #8e44ad; }"
-        )
-        edit_btn.clicked.connect(self._open_edit_window)
-        bar_layout.addWidget(edit_btn)
-        bar_layout.addStretch()
-
-        layout.addWidget(edit_bar)
-        layout.addWidget(self._view, stretch=1)
-
-        self.setCentralWidget(central)
+        self._setup_view(geometries)
 
         if self._config.get("fullscreen", False):
             self.showFullScreen()
