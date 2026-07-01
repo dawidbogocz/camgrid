@@ -1,0 +1,172 @@
+"""
+Stream reader for camera sources.
+
+Reads frames from RTSP or HTTP(S) camera streams using OpenCV.
+Features automatic reconnection on disconnect, configurable FPS throttling,
+and clean resource management.
+"""
+
+import logging
+import time
+from threading import Event, Lock, Thread
+from typing import Optional
+
+import cv2
+import numpy as np
+
+logger = logging.getLogger("camgrid.stream")
+
+
+class StreamReader:
+    """Reads frames from a single camera stream with auto-reconnect.
+
+    Runs a background thread that continuously reads frames and keeps the
+    latest one available. If the stream drops, it retries periodically.
+    """
+
+    RETRY_DELAY_SECONDS: float = 3.0
+    RECONNECT_BACKOFF_MAX: float = 30.0
+
+    def __init__(self, name: str, url: str, protocol: str = "rtsp") -> None:
+        self.name = name
+        self.url = url
+        self.protocol = protocol
+
+        self._cap: Optional[cv2.VideoCapture] = None
+        self._frame: Optional[np.ndarray] = None
+        self._frame_lock = Lock()
+        self._stop_event = Event()
+        self._thread: Optional[Thread] = None
+        self._connected = False
+        self._reconnect_count = 0
+        self._fps_limit: float = 0.0  # 0 = no limit
+
+    # --- Public API ---
+
+    @property
+    def connected(self) -> bool:
+        """Whether the stream is currently delivering frames."""
+        return self._connected
+
+    def start(self, fps_limit: float = 0.0) -> None:
+        """Start reading frames in a background thread.
+
+        Args:
+            fps_limit: Maximum frames per second (0 = unlimited).
+        """
+        self._fps_limit = fps_limit
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = Thread(target=self._read_loop, daemon=True, name=f"stream-{self.name}")
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Signal the reader thread to stop and release resources."""
+        self._stop_event.set()
+        if self._thread:
+            self._thread.join(timeout=3.0)
+        self._release()
+
+    def get_frame(self) -> Optional[np.ndarray]:
+        """Get the most recent frame, or None if no frame is available.
+
+        Returns a copy so the caller can safely display/modify it.
+        """
+        with self._frame_lock:
+            if self._frame is None:
+                return None
+            return self._frame.copy()
+
+    def get_frame_size(self) -> tuple[int, int]:
+        """Get the (width, height) of the stream, or (0, 0) if unknown."""
+        with self._frame_lock:
+            if self._frame is not None:
+                h, w = self._frame.shape[:2]
+                return (w, h)
+        return (0, 0)
+
+    # --- Internal ---
+
+    def _read_loop(self) -> None:
+        """Background loop: connect, read frames, reconnect on failure."""
+        while not self._stop_event.is_set():
+            try:
+                self._connect()
+                self._read_frames()
+            except Exception as e:
+                logger.warning("%s: stream error: %s", self.name, e)
+                self._connected = False
+                self._release()
+
+            if self._stop_event.is_set():
+                break
+
+            delay = min(
+                self.RETRY_DELAY_SECONDS * (2 ** min(self._reconnect_count, 4)),
+                self.RECONNECT_BACKOFF_MAX,
+            )
+            self._reconnect_count += 1
+            logger.info("%s: reconnecting in %.0fs (attempt %d)", self.name, delay, self._reconnect_count)
+            self._stop_event.wait(delay)
+
+    def _connect(self) -> None:
+        """Open the video capture with protocol-specific settings."""
+        self._release()
+
+        backend = cv2.CAP_FFMPEG if self.protocol == "rtsp" else cv2.CAP_ANY
+
+        # RTSP tweaks for lower latency
+        if self.protocol == "rtsp":
+            os_env_hint = "linux"
+
+        self._cap = cv2.VideoCapture(self.url, backend)
+
+        # Reduce buffer for lower latency
+        self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+        if not self._cap.isOpened():
+            raise ConnectionError(f"Failed to open stream: {self.url}")
+
+        self._reconnect_count = 0
+        logger.info("%s: connected to %s", self.name, self.url)
+
+    def _read_frames(self) -> None:
+        """Continuously read frames. Returns when stream drops or stop is signalled."""
+        frame_interval = 1.0 / self._fps_limit if self._fps_limit > 0 else 0.0
+        last_frame_time = 0.0
+
+        while not self._stop_event.is_set():
+            if not self._cap or not self._cap.isOpened():
+                break
+
+            ret, frame = self._cap.read()
+            if not ret:
+                break
+
+            # FPS throttling
+            if frame_interval > 0:
+                now = time.monotonic()
+                elapsed = now - last_frame_time
+                if elapsed < frame_interval:
+                    time.sleep(frame_interval - elapsed)
+                last_frame_time = time.monotonic()
+
+            with self._frame_lock:
+                self._frame = frame
+                self._connected = True
+
+    def _release(self) -> None:
+        """Release the VideoCapture resources."""
+        with self._frame_lock:
+            self._frame = None
+            self._connected = False
+            if self._cap:
+                try:
+                    self._cap.release()
+                except Exception:
+                    pass
+                self._cap = None
+
+    def __del__(self) -> None:
+        self.stop()
