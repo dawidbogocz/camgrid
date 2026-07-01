@@ -66,6 +66,7 @@ def test_import_modules():
     from src.stream_reader import StreamReader
     from src.camera_widget import CameraWidget
     from src.grid_widget import GridWidget
+    from src.edit_window import EditWindow, CameraEditWidget, CameraDialog
     from src.main import CameraGridWindow, main
     print("[PASS] All modules import successfully")
 

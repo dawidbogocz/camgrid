@@ -33,15 +33,17 @@ class CameraWidget(QWidget):
     CONNECTED_BORDER = "#2ecc71"
     DISCONNECTED_BORDER = "#e74c3c"
 
-    def __init__(self, reader: StreamReader, fps: int = 15, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, reader: StreamReader, fps: int = 15, edit_mode: bool = False, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.reader = reader
+        self.edit_mode = edit_mode
         self._update_interval_ms = max(16, int(1000 / fps))
 
+        border_color = self.CONNECTED_BORDER if edit_mode else self.DISCONNECTED_BORDER
         self.setStyleSheet(f"""
             CameraWidget {{
                 background-color: {self.DISCONNECTED_COLOR};
-                border: 2px solid {self.DISCONNECTED_BORDER};
+                border: 2px solid {border_color};
                 border-radius: 6px;
             }}
         """)
@@ -59,7 +61,7 @@ class CameraWidget(QWidget):
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(4)
 
-        self._video_label = QLabel(self.PLACEHOLDER_TEXT)
+        self._video_label = QLabel(self.PLACEHOLDER_TEXT if not self.edit_mode else "")
         self._video_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._video_label.setStyleSheet("color: #555; font-size: 18px; font-weight: bold;")
         self._video_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -68,10 +70,17 @@ class CameraWidget(QWidget):
 
         self._name_label = QLabel(self.reader.name)
         self._name_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._name_label.setStyleSheet(
-            "color: #ccc; background: rgba(0,0,0,160); padding: 4px 10px; "
-            "border-radius: 4px; font-size: 13px; font-weight: 600;"
-        )
+        if self.edit_mode:
+            self._name_label.setStyleSheet(
+                "color: #fff; background: #2ecc71; padding: 6px 10px; "
+                "border-radius: 4px; font-size: 13px; font-weight: 700; cursor: grab;"
+            )
+            self._name_label.setCursor(Qt.CursorShape.OpenHandCursor)
+        else:
+            self._name_label.setStyleSheet(
+                "color: #ccc; background: rgba(0,0,0,160); padding: 4px 10px; "
+                "border-radius: 4px; font-size: 13px; font-weight: 600;"
+            )
         layout.addWidget(self._name_label)
 
     def _update_frame(self) -> None:
@@ -80,10 +89,11 @@ class CameraWidget(QWidget):
 
         if frame is not None and self.reader.connected:
             self._display_frame(frame)
+            border = self.CONNECTED_BORDER if self.edit_mode else self.CONNECTED_BORDER
             self.setStyleSheet(f"""
                 CameraWidget {{
                     background-color: {self.DISCONNECTED_COLOR};
-                    border: 2px solid {self.CONNECTED_BORDER};
+                    border: 2px solid {border};
                     border-radius: 6px;
                 }}
             """)
@@ -97,7 +107,6 @@ class CameraWidget(QWidget):
         bytes_per_line = ch * w
         qimg = QImage(rgb.data.tobytes(), w, h, bytes_per_line, QImage.Format.Format_RGB888)
 
-        # Scale to widget size while maintaining aspect ratio
         pixmap = QPixmap.fromImage(qimg)
         scaled = pixmap.scaled(
             self._video_label.size(),
@@ -108,13 +117,15 @@ class CameraWidget(QWidget):
 
     def _show_placeholder(self) -> None:
         """Show a 'no signal' or 'reconnecting' placeholder."""
-        text = self.RECONNECT_TEXT if self.reader.connected else self.PLACEHOLDER_TEXT
-        self._video_label.setText(text)
+        if not self.edit_mode:
+            text = self.RECONNECT_TEXT if self.reader.connected else self.PLACEHOLDER_TEXT
+            self._video_label.setText(text)
         self._video_label.setPixmap(QPixmap())
+        border = self.CONNECTED_BORDER if self.edit_mode else self.DISCONNECTED_BORDER
         self.setStyleSheet(f"""
             CameraWidget {{
                 background-color: {self.DISCONNECTED_COLOR};
-                border: 2px solid {self.DISCONNECTED_BORDER};
+                border: 2px solid {border};
                 border-radius: 6px;
             }}
         """)
