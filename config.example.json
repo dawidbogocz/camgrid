@@ -1,0 +1,28 @@
+{
+  "title": "Camera Grid",
+  "layout": "2x2",
+  "fullscreen": false,
+  "fps": 15,
+  "cameras": [
+    {
+      "name": "Camera 1",
+      "url": "rtsp://192.168.1.100:554/stream1",
+      "protocol": "rtsp"
+    },
+    {
+      "name": "Camera 2",
+      "url": "http://192.168.1.101/video.mjpg",
+      "protocol": "http"
+    },
+    {
+      "name": "Camera 3",
+      "url": "https://192.168.1.102:8080/video",
+      "protocol": "https"
+    },
+    {
+      "name": "Camera 4",
+      "url": "rtsp://192.168.1.103:554/stream2",
+      "protocol": "rtsp"
+    }
+  ]
+}
