@@ -157,7 +157,7 @@ class CameraWidget(QWidget):
         pixmap = QPixmap.fromImage(qimg)
         scaled = pixmap.scaled(
             self._video_label.size(),
-            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.AspectRatioMode.IgnoreAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
         self._video_label.setPixmap(scaled)

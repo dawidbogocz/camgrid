@@ -304,9 +304,6 @@ class CameraView(QWidget):
         if not self._config_path:
             return
 
-        pw = max(self.width(), 1)
-        ph = max(self.height(), 1)
-
         cameras_data = []
         for i, reader in enumerate(self._readers):
             frac = self._fractions[i] if i < len(self._fractions) else (0.02, 0.02, 0.35, 0.35)
@@ -323,7 +320,6 @@ class CameraView(QWidget):
                     "width": round(fw, 6),
                     "height": round(fh, 6),
                 },
-                "parent_size": {"width": pw, "height": ph},
             })
 
         config = {
