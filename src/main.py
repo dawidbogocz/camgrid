@@ -1,12 +1,12 @@
 """
-Camera Grid — Single-window multi-camera viewer for RTSP/HTTP streams.
+Camera Grid — Multi-camera RTSP/HTTP viewer with VLC-native rendering.
 
 Usage:
     python -m src.main
 
-All cameras are always freely draggable and resizable directly in the view.
-No separate edit/view mode. Positions auto-save to config.
-Edge snapping works like Windows window management.
+All cameras use VLC for hardware-accelerated video playback directly
+into Qt widgets. No frame decoding in Python — smooth as OBS.
+Cameras are freely draggable, resizable, and snap like Windows windows.
 """
 
 import logging
@@ -14,7 +14,6 @@ import sys
 from pathlib import Path
 from typing import Optional, Tuple
 
-from PySide6.QtCore import QRect
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -29,7 +28,6 @@ from PySide6.QtWidgets import (
 
 from .camera_view import CameraDialog, CameraView
 from .config import ConfigError, find_config, load
-from .stream_reader import StreamReader
 
 logger = logging.getLogger("camgrid")
 
@@ -37,19 +35,13 @@ logger = logging.getLogger("camgrid")
 def _load_fractions(
     config: dict,
 ) -> list[Optional[tuple[float, float, float, float]]]:
-    """Extract fractional geometry from config entries.
-
-    Reads 'frac' if present, otherwise falls back to pixel 'geometry'
-    + 'parent_size' or 1200x800 default.
-    """
+    """Extract fractional geometry from config entries."""
     fractions: list[Optional[tuple[float, float, float, float]]] = []
     for cam in config["cameras"]:
-        # New format: explicit fraction
         f = cam.get("frac")
         if f:
             fractions.append((f["x"], f["y"], f["width"], f["height"]))
             continue
-
         # Old format: pixel geometry + parent_size
         g = cam.get("geometry")
         ps = cam.get("parent_size", {"width": 1200, "height": 900})
@@ -63,39 +55,24 @@ def _load_fractions(
             )
             fractions.append(frac)
             continue
-
-        # No geometry at all — will auto-arrange
         fractions.append(None)
     return fractions
 
 
 class CameraGridWindow(QMainWindow):
-    """Main application window — single unified view, no edit/view split."""
+    """Main application window."""
 
     def __init__(self, config: dict, config_path: Path) -> None:
         super().__init__()
         self._config = config
         self._config_path = config_path
-        self._readers: list[StreamReader] = []
-
         self._setup_window()
-        self._setup_cameras()
         self._setup_view()
 
     def _setup_window(self) -> None:
         self.setWindowTitle(self._config["title"])
         self.setStyleSheet("background-color: #0d0d1a;")
         self.setMinimumSize(1024, 720)
-
-    def _setup_cameras(self) -> None:
-        for cam in self._config["cameras"]:
-            reader = StreamReader(
-                name=cam["name"],
-                url=cam["url"],
-                protocol=cam.get("protocol", "rtsp"),
-            )
-            reader.start(fps_limit=self._config.get("fps", 15))
-            self._readers.append(reader)
 
     def _setup_view(self) -> None:
         fractions = _load_fractions(self._config)
@@ -137,9 +114,9 @@ class CameraGridWindow(QMainWindow):
 
         layout.addWidget(toolbar)
 
-        # --- Camera view ---
+        # --- Camera view (VLC-based) ---
         self._view = CameraView(
-            cameras=self._readers,
+            cameras=self._config["cameras"],
             fractions=fractions,
             config_path=self._config_path,
         )
@@ -166,13 +143,13 @@ class CameraGridWindow(QMainWindow):
                 return
             self._view.add_camera(data["name"], data["url"], data.get("protocol", "rtsp"))
             self._status_label.setText(
-                f"{len(self._readers)} cameras — drag to move, edges to resize"
+                f"{len(self._view._cameras_config)} cameras — drag to move, edges to resize"
             )
 
     def _auto_arrange(self) -> None:
         self._view._auto_arrange()
         self._view._build()
-        self._status_label.setText(f"Auto-arranged {len(self._readers)} cameras")
+        self._status_label.setText(f"Auto-arranged {len(self._view._cameras_config)} cameras")
 
     def show_warning(self, title: str, message: str) -> None:
         QMessageBox.warning(self, title, message)
@@ -210,9 +187,8 @@ def main() -> None:
         sys.exit(1)
 
     logger.info(
-        "Starting Camera Grid: %d cameras, %d FPS",
+        "Starting Camera Grid: %d cameras",
         len(config["cameras"]),
-        config.get("fps", 15),
     )
 
     app = QApplication(sys.argv)

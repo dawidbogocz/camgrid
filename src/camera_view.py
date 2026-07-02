@@ -1,10 +1,8 @@
 """
 Camera View — the unified canvas that holds all camera widgets.
 
-This replaces the old edit_window.py and freeform_view.py split.
-Every camera is always draggable and resizable. No separate edit/view mode.
-Positions are stored as fractions of the parent size for responsive scaling.
-Layout auto-saves to config whenever a camera is moved or resized.
+Each camera uses VLC for native video rendering directly into the widget.
+No frame decoding in Python — VLC handles everything in C/C++.
 """
 
 import json
@@ -18,7 +16,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QComboBox,
@@ -28,7 +25,6 @@ from PySide6.QtWidgets import (
 )
 
 from .camera_widget import CameraWidget
-from .stream_reader import StreamReader
 
 logger = logging.getLogger("camgrid.view")
 
@@ -36,7 +32,7 @@ CONFIG_SAVE_DELAY_MS = 800  # debounce auto-save
 
 
 # ---------------------------------------------------------------------------
-# Camera dialog (add / edit)
+# Camera dialog (add)
 # ---------------------------------------------------------------------------
 
 class CameraDialog(QDialog):
@@ -84,7 +80,7 @@ class CameraDialog(QDialog):
 # ---------------------------------------------------------------------------
 
 class CameraView(QWidget):
-    """Canvas that positions CameraWidget children at pixel coordinates.
+    """Canvas that positions VLC-based CameraWidget children at pixel coordinates.
 
     Cameras are freely draggable and resizable. On window resize, their
     positions scale proportionally using stored fractional positions.
@@ -93,13 +89,13 @@ class CameraView(QWidget):
 
     def __init__(
         self,
-        cameras: list[StreamReader],
+        cameras: list[dict],  # list of {"name", "url", "protocol"}
         fractions: Optional[list[Optional[tuple[float, float, float, float]]]] = None,
         config_path: Optional[Path] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
-        self._readers = cameras
+        self._cameras_config = list(cameras)  # keep config entries for saving
         self._config_path = config_path
         self._cam_widgets: list[CameraWidget] = []
         self._fractions: list[Optional[tuple[float, float, float, float]]] = []
@@ -110,12 +106,11 @@ class CameraView(QWidget):
         self.setAcceptDrops(True)
 
         # Load fractions from config or default to None (auto-arrange)
-        if fractions and len(fractions) == len(self._readers):
+        if fractions and len(fractions) == len(self._cameras_config):
             self._fractions = list(fractions)
         else:
-            self._fractions = [None] * len(self._readers)
+            self._fractions = [None] * len(self._cameras_config)
 
-        # Auto-arrange on first show
         self._needs_auto = any(f is None for f in self._fractions)
 
         # Save debounce timer
@@ -128,7 +123,6 @@ class CameraView(QWidget):
     # ------------------------------------------------------------------
 
     def _frac_to_geom(self, f: tuple[float, float, float, float]) -> QRect:
-        """Convert a fraction to pixel geometry at current canvas size."""
         pw = max(self.width(), 1)
         ph = max(self.height(), 1)
         fx, fy, fw, fh = f
@@ -141,7 +135,6 @@ class CameraView(QWidget):
 
     @staticmethod
     def _geom_to_frac(r: QRect, pw: int, ph: int) -> tuple[float, float, float, float]:
-        """Convert pixel geometry to fraction at given parent size."""
         return (
             r.x() / max(pw, 1),
             r.y() / max(ph, 1),
@@ -150,7 +143,6 @@ class CameraView(QWidget):
         )
 
     def _update_fractions_from_children(self) -> None:
-        """Read current widget geometries and store as fractions."""
         pw = max(self.width(), 1)
         ph = max(self.height(), 1)
         for i, cw in enumerate(self._cam_widgets):
@@ -163,7 +155,7 @@ class CameraView(QWidget):
     # ------------------------------------------------------------------
 
     def _build(self) -> None:
-        """Create or recreate all camera widgets at fraction-scaled positions."""
+        """Create or recreate all VLC camera widgets at fraction-scaled positions."""
         for cw in self._cam_widgets:
             try:
                 cw.stop()
@@ -176,7 +168,7 @@ class CameraView(QWidget):
             self._auto_arrange()
             self._needs_auto = False
 
-        for idx, reader in enumerate(self._readers):
+        for idx, cam in enumerate(self._cameras_config):
             frac = self._fractions[idx] if idx < len(self._fractions) else None
             if frac is None:
                 frac = (0.02, 0.02 + idx * 0.06, 0.35, 0.35)
@@ -187,10 +179,14 @@ class CameraView(QWidget):
 
             geo = self._frac_to_geom(frac)
 
-            cw = CameraWidget(reader, idx, fps=30, parent=self)
+            cw = CameraWidget(
+                name=cam["name"],
+                url=cam["url"],
+                index=idx,
+                parent=self,
+            )
             cw.setGeometry(geo)
             cw.show()
-            cw.update_size_label()
             self._cam_widgets.append(cw)
 
     def _auto_arrange(self) -> None:
@@ -199,7 +195,6 @@ class CameraView(QWidget):
         ph = max(self.height(), 600)
         margin = 20
 
-        # Count unset fractions
         unset_indices = [i for i in range(len(self._fractions))
                          if self._fractions[i] is None]
         count = len(unset_indices)
@@ -231,12 +226,10 @@ class CameraView(QWidget):
         super().resizeEvent(event)
         if not event.oldSize().isValid():
             return
-        # Recompute all positions from fractions at the new canvas size
         for i, cw in enumerate(self._cam_widgets):
             if i < len(self._fractions) and self._fractions[i] is not None:
                 geo = self._frac_to_geom(self._fractions[i])
                 cw.setGeometry(geo)
-                cw.update_size_label()
 
     # ------------------------------------------------------------------
     # Camera management
@@ -248,11 +241,9 @@ class CameraView(QWidget):
         self._schedule_save()
 
     def add_camera(self, name: str, url: str, protocol: str = "rtsp") -> None:
-        reader = StreamReader(name=name, url=url, protocol=protocol)
-        reader.start()
-        self._readers.append(reader)
+        self._cameras_config.append({"name": name, "url": url, "protocol": protocol})
 
-        # Auto-position new camera in a free spot
+        # Auto-position
         used_positions = set()
         for f in self._fractions:
             if f is not None:
@@ -267,15 +258,13 @@ class CameraView(QWidget):
         self._build()
 
     def remove_camera(self, index: int) -> None:
-        """Remove a camera by its index. Callback from CameraWidget."""
-        if len(self._readers) <= 1:
-            return  # parent should have checked this
-
-        if index < 0 or index >= len(self._readers):
+        if len(self._cameras_config) <= 1:
+            return
+        if index < 0 or index >= len(self._cameras_config):
             return
 
-        self._readers[index].stop()
-        self._readers.pop(index)
+        self._cam_widgets[index].stop()
+        self._cameras_config.pop(index)
         if index < len(self._fractions):
             self._fractions.pop(index)
         self._build()
@@ -284,11 +273,9 @@ class CameraView(QWidget):
     def stop_all(self) -> None:
         for cw in self._cam_widgets:
             cw.stop()
-        for r in self._readers:
-            r.stop()
 
     # ------------------------------------------------------------------
-    # Config saving (debounced auto-save + explicit on close)
+    # Config saving
     # ------------------------------------------------------------------
 
     def set_config_path(self, path: Path) -> None:
@@ -304,16 +291,19 @@ class CameraView(QWidget):
         if not self._config_path:
             return
 
+        pw = max(self.width(), 1)
+        ph = max(self.height(), 1)
+
         cameras_data = []
-        for i, reader in enumerate(self._readers):
+        for i, cam_conf in enumerate(self._cameras_config):
             frac = self._fractions[i] if i < len(self._fractions) else (0.02, 0.02, 0.35, 0.35)
             if frac is None:
                 frac = (0.02, 0.02, 0.35, 0.35)
             fx, fy, fw, fh = frac
             cameras_data.append({
-                "name": reader.name,
-                "url": reader.url,
-                "protocol": reader.protocol,
+                "name": cam_conf["name"],
+                "url": cam_conf["url"],
+                "protocol": cam_conf.get("protocol", "rtsp"),
                 "frac": {
                     "x": round(fx, 6),
                     "y": round(fy, 6),
@@ -339,7 +329,6 @@ class CameraView(QWidget):
             logger.warning("Failed to save config: %s", e)
 
     def save_now(self) -> None:
-        """Force an immediate save (called on app close)."""
         if self._save_timer.isActive():
             self._save_timer.stop()
         self._update_fractions_from_children()

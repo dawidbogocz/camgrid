@@ -1,22 +1,25 @@
 """
 Single camera display widget with drag, resize, and edge snapping.
 
-Each camera is a freely draggable, resizable widget on a canvas.
-When dragged near the edge of another camera or the container, it
-snaps face-to-face (like Windows / Visual Studio window management).
+Uses VLC directly for video playback — no Python frame decoding.
+VLC handles RTSP natively with hardware acceleration and renders
+straight to the widget. This is how OBS does it: C/C++ rendering
+pipeline, no Python involvement per frame.
 
-Positions are stored as fractions of the parent size so the layout
-scales proportionally on window resize.
+Drag by the title bar, resize from any edge or corner.
+Snaps face-to-face like Windows window management.
 """
 
 import logging
+import platform
+import sys
 from typing import Optional
 
-from PySide6.QtCore import Qt, QRect, QRectF, QTimer
-from PySide6.QtGui import QImage, QMouseEvent, QPainter, QPaintEvent
-from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
+import vlc
 
-from .stream_reader import StreamReader
+from PySide6.QtCore import Qt, QRect, QTimer
+from PySide6.QtGui import QMouseEvent
+from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 logger = logging.getLogger("camgrid.camera")
 
@@ -37,76 +40,52 @@ RESIZE_MARGIN = 10  # px from edge to activate resize zone
 
 
 # ---------------------------------------------------------------------------
-# Video canvas — custom widget that paints the QImage directly with QPainter.
-# Much faster than QLabel + QPixmap.fromImage + scaled().
+# VLC Video Surface
 # ---------------------------------------------------------------------------
 
-class VideoCanvas(QWidget):
-    """A lightweight widget that paints a QImage directly with QPainter.
+class VlcSurface(QWidget):
+    """A widget that VLC renders video into directly.
 
-    Avoids the expensive QPixmap.fromImage() conversion that QLabel requires.
-    Uses drawImage() with a target rect — scaling happens on-the-fly.
+    The native window handle (winId) is passed to VLC so it renders
+    straight to this widget's backing surface — no frame copying, no
+    Python processing, no QPainter overhead.
     """
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self._image: Optional[QImage] = None
-        self._placeholder: Optional[str] = None
+        self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
-
-    def set_image(self, qimg: QImage) -> None:
-        self._image = qimg
-        self._placeholder = None
-        self.update()  # triggers paintEvent
-
-    def set_placeholder(self, text: str) -> None:
-        self._image = None
-        self._placeholder = text
-        self.update()
-
-    def paintEvent(self, event: QPaintEvent) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
-
-        # Fill background
-        painter.fillRect(self.rect(), Qt.GlobalColor.black)
-
-        if self._image is not None and not self._image.isNull():
-            # Draw the image stretched to fill the widget
-            painter.drawImage(QRectF(self.rect()), self._image)
-        elif self._placeholder:
-            painter.setPen(Qt.GlobalColor.gray)
-            font = painter.font()
-            font.setPointSize(14)
-            painter.setFont(font)
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._placeholder)
-
-        painter.end()
+        self.setStyleSheet("background-color: #000000;")
 
 
 # ---------------------------------------------------------------------------
-# Main camera widget
+# Camera Widget
 # ---------------------------------------------------------------------------
 
 class CameraWidget(QWidget):
-    """A camera widget that shows video, can be dragged (by the label bar),
-    resized from any edge/corner, and snaps to other cameras / parent edges."""
+    """A camera widget that plays RTSP/HTTP video via VLC.
 
-    def __init__(self, reader: StreamReader, index: int, fps: int = 30,
+    The widget is freely draggable by the title bar, resizable from any
+    edge/corner, and snaps to other cameras and container edges like
+    Windows window management.
+
+    VLC handles all video decoding and rendering natively (C/C++),
+    providing smooth, hardware-accelerated playback.
+    """
+
+    def __init__(self, name: str, url: str, index: int,
                  parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.reader = reader
+        self._name = name
+        self._url = url
         self.index = index
-        self._fps = fps
-        self._update_interval_ms = max(16, int(1000 / fps))
-        self._connected = False  # track connection state to avoid style recalc spam
 
         # Visual styling
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(
-            "background-color: #1a1a2e; border: 1px solid #2ecc71; border-radius: 6px;"
+            "CameraWidget { background-color: #1a1a2e; "
+            "border: 1px solid #2ecc71; border-radius: 6px; }"
         )
         self.setMinimumSize(160, 120)
         self.setMouseTracking(True)
@@ -121,7 +100,7 @@ class CameraWidget(QWidget):
         title_bar.setContentsMargins(4, 4, 4, 2)
         title_bar.setSpacing(4)
 
-        self._name_label = QLabel(reader.name)
+        self._name_label = QLabel(name)
         self._name_label.setStyleSheet(
             "color: #fff; background: #2ecc71; padding: 4px 10px; "
             "border-radius: 4px; font-size: 12px; font-weight: 700;"
@@ -131,15 +110,14 @@ class CameraWidget(QWidget):
 
         layout.addLayout(title_bar)
 
-        # Video canvas (custom painted, no QPixmap)
-        self._video_canvas = VideoCanvas(parent=self)
-        self._video_canvas.set_placeholder("No Signal")
-        layout.addWidget(self._video_canvas, stretch=1)
+        # VLC video surface — fills the rest of the widget
+        self._vlc_surface = VlcSurface()
+        layout.addWidget(self._vlc_surface, stretch=1)
 
-        # --- Frame update timer ---
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._update_frame)
-        self._timer.start(self._update_interval_ms)
+        # --- VLC setup ---
+        self._vlc_instance: Optional[vlc.Instance] = None
+        self._vlc_player: Optional[vlc.MediaPlayer] = None
+        self._setup_vlc()
 
         # --- Drag / resize state ---
         self._dragging = False
@@ -147,38 +125,56 @@ class CameraWidget(QWidget):
         self._drag_start: Optional[QMouseEvent] = None
         self._drag_rect = QRect()
 
-    # ======================================================================
+    def _setup_vlc(self) -> None:
+        """Initialize VLC instance and player for this camera."""
+        vlc_args = [
+            "--no-xlib",  # prevent X11 threading issues on Linux
+            "--network-caching=150",  # 150ms network cache (low latency)
+            "--rtsp-tcp",  # TCP transport for RTSP
+            "--live-caching=0",  # no caching for live streams
+            "--clock-synchro=0",  # no clock syncing
+            "--avcodec-hw=any",  # prefer hardware decoding
+        ]
+        self._vlc_instance = vlc.Instance(*vlc_args)
+        self._vlc_player = self._vlc_instance.media_player_new()
+        media = self._vlc_instance.media_new(self._url)
+        self._vlc_player.set_media(media)
+
+        # Set the render surface — this is the key step
+        # VLC renders directly into the Qt widget via native window handle
+        if platform.system() == "Windows":
+            self._vlc_player.set_hwnd(int(self._vlc_surface.winId()))
+        else:
+            self._vlc_player.set_xwindow(int(self._vlc_surface.winId()))
+
+        # Start playback
+        self._vlc_player.play()
+
+        # Stretch video to fill the widget (no aspect ratio preservation)
+        self._vlc_player.video_set_scale(0)
+        self._vlc_player.video_set_aspect_ratio("")
+
+        logger.info("%s: VLC started for %s", self._name, self._url)
+
+    # ------------------------------------------------------------------
     # Public helpers
-    # ======================================================================
+    # ------------------------------------------------------------------
 
     def stop(self) -> None:
-        self._timer.stop()
+        """Stop VLC playback and release resources."""
+        try:
+            if self._vlc_player:
+                self._vlc_player.stop()
+        except Exception:
+            pass
+        try:
+            if self._vlc_instance:
+                self._vlc_instance.release()
+        except Exception:
+            pass
 
     def update_size_label(self) -> None:
-        pass  # removed — no longer needed
-
-    # ======================================================================
-    # Frame display — QPainter-based for performance
-    # ======================================================================
-
-    def _update_frame(self) -> None:
-        qimg = self.reader.get_qimage()
-        if qimg is not None and self.reader.connected:
-            if not self._connected:
-                self._connected = True
-                self.setStyleSheet(
-                    "background-color: #1a1a2e; border: 1px solid #2ecc71; border-radius: 6px;"
-                )
-            self._video_canvas.set_image(qimg)
-        else:
-            if self._connected:
-                self._connected = False
-                self.setStyleSheet(
-                    "background-color: #1a1a2e; border: 1px solid #e74c3c; border-radius: 6px;"
-                )
-            self._video_canvas.set_placeholder(
-                "Reconnecting..." if self.reader.connected else "No Signal"
-            )
+        pass  # not needed
 
     # ======================================================================
     # Hit testing for resize zones
@@ -230,7 +226,6 @@ class CameraWidget(QWidget):
 
     @staticmethod
     def _ranges_overlap(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
-        """Return True if [a_start, a_end] and [b_start, b_end] overlap by at least 10 px."""
         overlap = min(a_end, b_end) - max(a_start, b_start)
         return overlap > 10
 
@@ -261,12 +256,7 @@ class CameraWidget(QWidget):
     # ======================================================================
 
     def _snap_position(self, new_x: int, new_y: int, new_w: int, new_h: int) -> tuple[int, int]:
-        """Apply edge snapping to the target position.
-
-        Checks every edge of this widget against every edge of every other
-        camera and the container. Returns the (x, y) with snaps applied.
-        Only snaps in an axis if there is sufficient overlap in the other axis.
-        """
+        """Apply edge snapping — face-to-face like Windows window management."""
         others = self._get_other_geometries()
         canvas_w, canvas_h = self._get_canvas_size()
 
@@ -275,7 +265,7 @@ class CameraWidget(QWidget):
 
         # ---- Horizontal snap candidates ----
         best_x = new_x
-        best_x_dist = SNAP_THRESHOLD  # only improve if closer than this
+        best_x_dist = SNAP_THRESHOLD
 
         def _check_x(candidate_x: int) -> None:
             nonlocal best_x, best_x_dist
@@ -284,27 +274,18 @@ class CameraWidget(QWidget):
                 best_x = candidate_x
                 best_x_dist = d
 
-        # Container horizontal
-        _check_x(0)               # left -> container left
-        _check_x(canvas_w - new_w)  # right -> container right
+        _check_x(0)
+        _check_x(canvas_w - new_w)
 
-        # Other cameras horizontal
         for ox, oy, ow, oh in others:
             o_left, o_right = ox, ox + ow
             o_top, o_bottom = oy, oy + oh
-
-            vert_overlap = self._ranges_overlap(top, bottom, o_top, o_bottom)
-            if not vert_overlap:
+            if not self._ranges_overlap(top, bottom, o_top, o_bottom):
                 continue
-
-            # Face-to-face: my right -> their left
-            _check_x(ox - new_w)
-            # Face-to-face: my left -> their right
-            _check_x(ox + ow)
-            # Align left: my left -> their left
-            _check_x(ox)
-            # Align right: my right -> their right
-            _check_x(ox + ow - new_w)
+            _check_x(ox - new_w)        # right → their left
+            _check_x(ox + ow)           # left → their right
+            _check_x(ox)                # left → their left
+            _check_x(ox + ow - new_w)   # right → their right
 
         # ---- Vertical snap candidates ----
         best_y = new_y
@@ -317,68 +298,50 @@ class CameraWidget(QWidget):
                 best_y = candidate_y
                 best_y_dist = d
 
-        # Container vertical
-        _check_y(0)                # top -> container top
-        _check_y(canvas_h - new_h) # bottom -> container bottom
+        _check_y(0)
+        _check_y(canvas_h - new_h)
 
-        # Other cameras vertical
         for ox, oy, ow, oh in others:
             o_left, o_right = ox, ox + ow
             o_top, o_bottom = oy, oy + oh
-
-            horiz_overlap = self._ranges_overlap(left, right, o_left, o_right)
-            if not horiz_overlap:
+            if not self._ranges_overlap(left, right, o_left, o_right):
                 continue
-
-            # Face-to-face: my bottom -> their top
-            _check_y(oy - new_h)
-            # Face-to-face: my top -> their bottom
-            _check_y(oy + oh)
-            # Align top: my top -> their top
-            _check_y(oy)
-            # Align bottom: my bottom -> their bottom
-            _check_y(oy + oh - new_h)
+            _check_y(oy - new_h)        # bottom → their top
+            _check_y(oy + oh)           # top → their bottom
+            _check_y(oy)                # top → their top
+            _check_y(oy + oh - new_h)   # bottom → their bottom
 
         return best_x, best_y
 
     def _snap_resize_edge(self, x: int, y: int, w: int, h: int,
                           zone: int) -> tuple[int, int, int, int]:
-        """Snap the active resize edge to nearby camera / container edges.
-
-        The opposite edge stays fixed. Returns (x, y, w, h) with snapping.
-        """
+        """Snap the active resize edge to nearby camera / container edges."""
         others = self._get_other_geometries()
         canvas_w, canvas_h = self._get_canvas_size()
 
         left, right = x, x + w
         top, bottom = y, y + h
 
-        # Determine which edges are active
         active_left = zone in (ZONE_LEFT, ZONE_TOPLEFT, ZONE_BOTTOMLEFT)
         active_right = zone in (ZONE_RIGHT, ZONE_TOPRIGHT, ZONE_BOTTOMRIGHT)
         active_top = zone in (ZONE_TOP, ZONE_TOPLEFT, ZONE_TOPRIGHT)
         active_bottom = zone in (ZONE_BOTTOM, ZONE_BOTTOMLEFT, ZONE_BOTTOMRIGHT)
 
-        # ---- Snap active horizontal edge ----
         if active_left:
             best_x = left
             best_x_dist = SNAP_THRESHOLD
-
             def _check_xl(candidate: int) -> None:
                 nonlocal best_x, best_x_dist
                 d = abs(candidate - left)
                 if d < best_x_dist:
                     best_x = candidate
                     best_x_dist = d
-
-            _check_xl(0)  # my left -> container left
+            _check_xl(0)
             for ox, oy, ow, oh in others:
                 o_top, o_bottom = oy, oy + oh
                 if not self._ranges_overlap(top, bottom, o_top, o_bottom):
                     continue
-                # My left -> their right (face-to-face)
                 _check_xl(ox + ow)
-                # My left -> their left (align)
                 _check_xl(ox)
             new_w = w - (best_x - left)
             if new_w >= self.minimumWidth():
@@ -387,47 +350,38 @@ class CameraWidget(QWidget):
         elif active_right:
             best_right = right
             best_x_dist = SNAP_THRESHOLD
-
             def _check_xr(candidate: int) -> None:
                 nonlocal best_right, best_x_dist
                 d = abs(candidate - right)
                 if d < best_x_dist:
                     best_right = candidate
                     best_x_dist = d
-
-            _check_xr(canvas_w)  # my right -> container right
+            _check_xr(canvas_w)
             for ox, oy, ow, oh in others:
                 o_top, o_bottom = oy, oy + oh
                 if not self._ranges_overlap(top, bottom, o_top, o_bottom):
                     continue
-                # My right -> their left (face-to-face)
                 _check_xr(ox)
-                # My right -> their right (align)
                 _check_xr(ox + ow)
             new_w = best_right - x
             if new_w >= self.minimumWidth():
                 w = new_w
 
-        # ---- Snap active vertical edge ----
         if active_top:
             best_y = top
             best_y_dist = SNAP_THRESHOLD
-
             def _check_yt(candidate: int) -> None:
                 nonlocal best_y, best_y_dist
                 d = abs(candidate - top)
                 if d < best_y_dist:
                     best_y = candidate
                     best_y_dist = d
-
-            _check_yt(0)  # my top -> container top
+            _check_yt(0)
             for ox, oy, ow, oh in others:
                 o_left, o_right = ox, ox + ow
                 if not self._ranges_overlap(left, right, o_left, o_right):
                     continue
-                # My top -> their bottom (face-to-face)
                 _check_yt(oy + oh)
-                # My top -> their top (align)
                 _check_yt(oy)
             new_h = h - (best_y - top)
             if new_h >= self.minimumHeight():
@@ -436,22 +390,18 @@ class CameraWidget(QWidget):
         elif active_bottom:
             best_bottom = bottom
             best_y_dist = SNAP_THRESHOLD
-
             def _check_yb(candidate: int) -> None:
                 nonlocal best_bottom, best_y_dist
                 d = abs(candidate - bottom)
                 if d < best_y_dist:
                     best_bottom = candidate
                     best_y_dist = d
-
-            _check_yb(canvas_h)  # my bottom -> container bottom
+            _check_yb(canvas_h)
             for ox, oy, ow, oh in others:
                 o_left, o_right = ox, ox + ow
                 if not self._ranges_overlap(left, right, o_left, o_right):
                     continue
-                # My bottom -> their top (face-to-face)
                 _check_yb(oy)
-                # My bottom -> their bottom (align)
                 _check_yb(oy + oh)
             new_h = best_bottom - y
             if new_h >= self.minimumHeight():
@@ -472,7 +422,6 @@ class CameraWidget(QWidget):
             event.accept()
             return
 
-        # Hover — show resize cursor
         zone = self._get_resize_zone(event.position().toPoint())
         self.setCursor(self._zone_cursor(zone))
         super().mouseMoveEvent(event)
@@ -500,19 +449,16 @@ class CameraWidget(QWidget):
             self._dragging = False
             self._resize_zone = ZONE_NONE
             self._drag_start = None
-            self.update_size_label()
             self._notify_parent()
             event.accept()
         super().mouseReleaseEvent(event)
 
     def _constrain_to_parent(self, new_x: int, new_y: int,
                              new_w: int, new_h: int) -> tuple[int, int]:
-        """Clamp position so the widget stays fully inside the parent."""
         parent = self.parent()
         if not parent:
             return new_x, new_y
         pw, ph = parent.width(), parent.height()
-
         new_x = max(0, min(new_x, pw - new_w))
         new_y = max(0, min(new_y, ph - new_h))
         return new_x, new_y
@@ -521,20 +467,13 @@ class CameraWidget(QWidget):
         if self._drag_start is None:
             return
         delta = event.globalPosition().toPoint() - self._drag_start
-
         new_x = self._drag_rect.x() + delta.x()
         new_y = self._drag_rect.y() + delta.y()
         new_w = self._drag_rect.width()
         new_h = self._drag_rect.height()
-
-        # Snap
         new_x, new_y = self._snap_position(new_x, new_y, new_w, new_h)
-
-        # Constrain to parent
         new_x, new_y = self._constrain_to_parent(new_x, new_y, new_w, new_h)
-
         self.move(new_x, new_y)
-        self.update_size_label()
 
     def _handle_resize_move(self, event: QMouseEvent) -> None:
         if self._drag_start is None:
@@ -544,7 +483,6 @@ class CameraWidget(QWidget):
         x, y, w, h = r.x(), r.y(), r.width(), r.height()
         zone = self._resize_zone
 
-        # Compute new bounds from resize direction
         if zone in (ZONE_LEFT, ZONE_TOPLEFT, ZONE_BOTTOMLEFT):
             new_w = max(self.minimumWidth(), w - delta.x())
             x = r.x() + (w - new_w)
@@ -558,27 +496,18 @@ class CameraWidget(QWidget):
         if zone in (ZONE_BOTTOM, ZONE_BOTTOMLEFT, ZONE_BOTTOMRIGHT):
             h = max(self.minimumHeight(), h + delta.y())
 
-        # Apply resize edge snapping
         x, y, w, h = self._snap_resize_edge(x, y, w, h, zone)
-
-        # Constrain to parent
         x, y = self._constrain_to_parent(x, y, w, h)
-
         self.setGeometry(x, y, w, h)
-        self.update_size_label()
 
     # ======================================================================
     # Parent notification
     # ======================================================================
 
     def _notify_parent(self) -> None:
-        """Tell the parent view to save updated positions."""
         parent = self.parent()
         if parent and hasattr(parent, "on_camera_moved"):
             parent.on_camera_moved()
 
     def __del__(self) -> None:
-        try:
-            self.stop()
-        except RuntimeError:
-            pass  # QTimer already deleted during Qt shutdown
+        self.stop()
