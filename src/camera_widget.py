@@ -38,8 +38,8 @@ if sys.platform == "win32":
 
 import vlc
 
-from PySide6.QtCore import Qt, QRect, QTimer
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtCore import Qt, QRect
+from PySide6.QtGui import QMouseEvent, QResizeEvent
 from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 logger = logging.getLogger("camgrid.camera")
@@ -74,9 +74,27 @@ class VlcSurface(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
+        self._vlc_player: Optional[object] = None
         self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setStyleSheet("background-color: #000000;")
+
+    def set_vlc_player(self, player: object) -> None:
+        """Associate this surface with a VLC MediaPlayer."""
+        self._vlc_player = player
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        """Update VLC aspect ratio to match widget size — forces stretch."""
+        super().resizeEvent(event)
+        if self._vlc_player is not None and event.size().isValid():
+            w = event.size().width()
+            h = event.size().height()
+            if w > 0 and h > 0:
+                try:
+                    # Set VLC aspect ratio to match widget exactly = stretch!
+                    self._vlc_player.video_set_aspect_ratio(f"{w}:{h}")
+                except Exception:
+                    pass
 
 
 # ---------------------------------------------------------------------------
@@ -168,12 +186,17 @@ class CameraWidget(QWidget):
         else:
             self._vlc_player.set_xwindow(int(self._vlc_surface.winId()))
 
+        # Tell the surface to update VLC's aspect ratio on every resize
+        self._vlc_surface.set_vlc_player(self._vlc_player)
+
         # Start playback
         self._vlc_player.play()
 
-        # Stretch video to fill the widget (no aspect ratio preservation)
-        self._vlc_player.video_set_scale(0)
-        self._vlc_player.video_set_aspect_ratio("")
+        # Set initial aspect ratio to match current widget size
+        w = self._vlc_surface.width()
+        h = self._vlc_surface.height()
+        if w > 0 and h > 0:
+            self._vlc_player.video_set_aspect_ratio(f"{w}:{h}")
 
         logger.info("%s: VLC started for %s", self._name, self._url)
 
