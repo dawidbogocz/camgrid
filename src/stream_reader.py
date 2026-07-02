@@ -202,20 +202,17 @@ class StreamReader:
         logger.info("%s: ffmpeg connected to %s", self.name, self.url)
 
     def _read_frames(self) -> None:
-        """Read raw BGR24 frames from the FFmpeg pipe.
+        """Read raw BGR24 frames from the FFmpeg pipe as fast as possible.
 
-        We read exactly w*h*3 bytes, reshape into a numpy array,
-        convert to QImage, and store the latest. Because we control
-        the read rate and ffmpeg uses -vsync 0, old frames are
-        naturally discarded — no delay accumulation.
+        Reads exactly w*h*3 bytes, reshapes to numpy, converts to QImage,
+        and stores the latest. No FPS throttling here — we drain the pipe
+        as fast as possible so ``self._frame`` always holds the freshest
+        frame. The display widget controls its own FPS via the QTimer.
         """
         if not self._process or not self._process.stdout:
             return
 
         frame_bytes = self._frame_w * self._frame_h * _FRAME_BYTE_DEPTH
-        frame_interval = 1.0 / self._fps_limit if self._fps_limit > 0 else 0.0
-        last_frame_time = 0.0
-
         pipe = self._process.stdout
 
         while not self._stop_event.is_set():
@@ -234,14 +231,6 @@ class StreamReader:
             frame = np.frombuffer(raw_bytes, dtype=np.uint8).reshape(
                 (self._frame_h, self._frame_w, _FRAME_BYTE_DEPTH)
             )
-
-            # FPS throttling
-            if frame_interval > 0:
-                now = time.monotonic()
-                elapsed = now - last_frame_time
-                if elapsed < frame_interval:
-                    time.sleep(frame_interval - elapsed)
-                last_frame_time = time.monotonic()
 
             # Convert to RGB QImage (in reader thread, not main thread)
             qimg = self._bgr_to_qimage(frame)
