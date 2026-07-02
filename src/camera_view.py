@@ -24,7 +24,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .camera_widget import CameraWidget
+try:
+    from .camera_widget import CameraWidget
+except ImportError:
+    from camera_widget import CameraWidget
 
 logger = logging.getLogger("camgrid.view")
 

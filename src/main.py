@@ -26,8 +26,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .camera_view import CameraDialog, CameraView
-from .config import ConfigError, find_config, load
+try:
+    from .camera_view import CameraDialog, CameraView
+    from .config import ConfigError, find_config, load
+except ImportError:
+    from camera_view import CameraDialog, CameraView
+    from config import ConfigError, find_config, load
 
 logger = logging.getLogger("camgrid")
 
