@@ -14,8 +14,8 @@ from typing import Optional
 
 import cv2
 import numpy as np
-from PySide6.QtCore import Qt, QRect, QTimer
-from PySide6.QtGui import QImage, QMouseEvent, QPixmap
+from PySide6.QtCore import Qt, QRect, QRectF, QTimer
+from PySide6.QtGui import QImage, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from .stream_reader import StreamReader
@@ -38,6 +38,59 @@ ZONE_BOTTOMRIGHT = 8
 RESIZE_MARGIN = 10  # px from edge to activate resize zone
 
 
+# ---------------------------------------------------------------------------
+# Video canvas — custom widget that paints the QImage directly with QPainter.
+# Much faster than QLabel + QPixmap.fromImage + scaled().
+# ---------------------------------------------------------------------------
+
+class VideoCanvas(QWidget):
+    """A lightweight widget that paints a QImage directly with QPainter.
+
+    Avoids the expensive QPixmap.fromImage() conversion that QLabel requires.
+    Uses drawImage() with a target rect — scaling happens on-the-fly.
+    """
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._image: Optional[QImage] = None
+        self._placeholder: Optional[str] = None
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+
+    def set_image(self, qimg: QImage) -> None:
+        self._image = qimg
+        self._placeholder = None
+        self.update()  # triggers paintEvent
+
+    def set_placeholder(self, text: str) -> None:
+        self._image = None
+        self._placeholder = text
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+
+        # Fill background
+        painter.fillRect(self.rect(), Qt.GlobalColor.black)
+
+        if self._image is not None and not self._image.isNull():
+            # Draw the image stretched to fill the widget
+            painter.drawImage(QRectF(self.rect()), self._image)
+        elif self._placeholder:
+            painter.setPen(Qt.GlobalColor.gray)
+            font = painter.font()
+            font.setPointSize(14)
+            painter.setFont(font)
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._placeholder)
+
+        painter.end()
+
+
+# ---------------------------------------------------------------------------
+# Main camera widget
+# ---------------------------------------------------------------------------
+
 class CameraWidget(QWidget):
     """A camera widget that shows video, can be dragged (by the label bar),
     resized from any edge/corner, and snaps to other cameras / parent edges."""
@@ -49,12 +102,13 @@ class CameraWidget(QWidget):
         self.index = index
         self._fps = fps
         self._update_interval_ms = max(16, int(1000 / fps))
+        self._connected = False  # track connection state to avoid style recalc spam
 
         # Visual styling
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(
-            "background-color: #1a1a2e; border: 2px solid #2ecc71; border-radius: 6px;"
+            "background-color: #1a1a2e; border: 1px solid #2ecc71; border-radius: 6px;"
         )
         self.setMinimumSize(160, 120)
         self.setMouseTracking(True)
@@ -77,16 +131,12 @@ class CameraWidget(QWidget):
         self._name_label.setCursor(Qt.CursorShape.SizeAllCursor)
         title_bar.addWidget(self._name_label)
 
-        self._remove_btn = None
-
         layout.addLayout(title_bar)
 
-        # Video feed area
-        self._video_label = QLabel()
-        self._video_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._video_label.setStyleSheet("color: #555; font-size: 12px;")
-        self._video_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        layout.addWidget(self._video_label, stretch=1)
+        # Video canvas (custom painted, no QPixmap)
+        self._video_canvas = VideoCanvas(parent=self)
+        self._video_canvas.set_placeholder("No Signal")
+        layout.addWidget(self._video_canvas, stretch=1)
 
         # --- Frame update timer ---
         self._timer = QTimer(self)
@@ -98,7 +148,6 @@ class CameraWidget(QWidget):
         self._resize_zone = ZONE_NONE
         self._drag_start: Optional[QMouseEvent] = None
         self._drag_rect = QRect()
-        self._pending_save = False
 
     # ======================================================================
     # Public helpers
@@ -111,43 +160,40 @@ class CameraWidget(QWidget):
         pass  # removed — no longer needed
 
     # ======================================================================
-    # Remove button → parent handles actual removal
-    # ======================================================================
-
-    def _request_remove(self) -> None:
-        parent = self.parent()
-        if parent and hasattr(parent, "remove_camera"):
-            parent.remove_camera(self.index)
-
-    # ======================================================================
-    # Frame display
+    # Frame display — QPainter-based for performance
     # ======================================================================
 
     def _update_frame(self) -> None:
         frame = self.reader.get_frame()
         if frame is not None and self.reader.connected:
+            if not self._connected:
+                self._connected = True
+                self.setStyleSheet(
+                    "background-color: #1a1a2e; border: 1px solid #2ecc71; border-radius: 6px;"
+                )
             self._display_frame(frame)
-            self.setStyleSheet(
-                "background-color: #1a1a2e; border: 2px solid #2ecc71; border-radius: 6px;"
-            )
         else:
-            self._video_label.setText("No Signal" if not self.reader.connected else "Reconnecting...")
-            self._video_label.setPixmap(QPixmap())
-            self.setStyleSheet(
-                "background-color: #1a1a2e; border: 2px solid #e74c3c; border-radius: 6px;"
+            if self._connected:
+                self._connected = False
+                self.setStyleSheet(
+                    "background-color: #1a1a2e; border: 1px solid #e74c3c; border-radius: 6px;"
+                )
+            self._video_canvas.set_placeholder(
+                "Reconnecting..." if self.reader.connected else "No Signal"
             )
 
     def _display_frame(self, frame: np.ndarray) -> None:
+        """Convert OpenCV BGR frame to QImage and paint directly."""
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         h, w, ch = rgb.shape
+
+        # Create QImage from the frame data (no copy if possible)
+        # QImage can take a pointer to existing data — but we need the data to
+        # stay alive until the QImage is painted. Since we use it immediately
+        # in paintEvent (triggered by update()), we make a copy for safety.
         qimg = QImage(rgb.data.tobytes(), w, h, ch * w, QImage.Format.Format_RGB888)
-        pixmap = QPixmap.fromImage(qimg)
-        scaled = pixmap.scaled(
-            self._video_label.size(),
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        self._video_label.setPixmap(scaled)
+
+        self._video_canvas.set_image(qimg)
 
     # ======================================================================
     # Hit testing for resize zones
@@ -545,7 +591,6 @@ class CameraWidget(QWidget):
         parent = self.parent()
         if parent and hasattr(parent, "on_camera_moved"):
             parent.on_camera_moved()
-        self._pending_save = False
 
     def __del__(self) -> None:
         try:
