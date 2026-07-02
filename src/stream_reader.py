@@ -167,6 +167,7 @@ class StreamReader:
                 break
             break
 
+        rate = float(self._stream.average_rate) if self._stream.average_rate else 0
         self._reconnect_count = 0
         self._connected = True
         logger.info(
@@ -175,7 +176,7 @@ class StreamReader:
             self._stream.codec_context.name,
             self._stream.codec_context.width,
             self._stream.codec_context.height,
-            float(self._stream.average_rate),
+            rate,
         )
 
     def _decode_frames(self) -> None:
