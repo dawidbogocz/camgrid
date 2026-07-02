@@ -77,10 +77,6 @@ class CameraWidget(QWidget):
         self._name_label.setCursor(Qt.CursorShape.SizeAllCursor)
         title_bar.addWidget(self._name_label)
 
-        self._size_label = QLabel()
-        self._size_label.setStyleSheet("color: #aaa; font-size: 10px; padding: 2px 4px;")
-        title_bar.addWidget(self._size_label)
-
         self._remove_btn = QPushButton("X")
         self._remove_btn.setFixedSize(22, 22)
         self._remove_btn.setStyleSheet(
@@ -120,8 +116,7 @@ class CameraWidget(QWidget):
         self._timer.stop()
 
     def update_size_label(self) -> None:
-        geo = self.geometry()
-        self._size_label.setText(f"{geo.width()}x{geo.height()}")
+        pass  # removed — no longer needed
 
     # ======================================================================
     # Remove button → parent handles actual removal
