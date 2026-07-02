@@ -11,9 +11,30 @@ Snaps face-to-face like Windows window management.
 """
 
 import logging
+import os
 import platform
 import sys
 from typing import Optional
+
+# --- VLC DLL auto-detection (Windows) ---
+# python-vlc searches for libvlc.dll in the current dir by default.
+# On Windows, VLC is installed in Program Files. We set the env var
+# so python-vlc can find it without copying DLLs into the project.
+if sys.platform == "win32":
+    program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+    program_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    vlc_dirs = [
+        os.path.join(program_files, "VideoLAN", "VLC"),
+        os.path.join(program_files_x86, "VideoLAN", "VLC"),
+        r"C:\Program Files\VideoLAN\VLC",
+        r"C:\Program Files (x86)\VideoLAN\VLC",
+    ]
+    for vlc_dir in vlc_dirs:
+        dll_path = os.path.join(vlc_dir, "libvlc.dll")
+        if os.path.exists(dll_path):
+            os.environ["PYTHON_VLC_LIB_PATH"] = dll_path
+            os.environ["VLC_PLUGIN_PATH"] = vlc_dir
+            break
 
 import vlc
 
