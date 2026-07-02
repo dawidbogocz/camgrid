@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 from PySide6.QtCore import Qt, QRect, QTimer
 from PySide6.QtGui import QImage, QMouseEvent, QPixmap
-from PySide6.QtWidgets import QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from .stream_reader import StreamReader
 
@@ -77,15 +77,7 @@ class CameraWidget(QWidget):
         self._name_label.setCursor(Qt.CursorShape.SizeAllCursor)
         title_bar.addWidget(self._name_label)
 
-        self._remove_btn = QPushButton("X")
-        self._remove_btn.setFixedSize(22, 22)
-        self._remove_btn.setStyleSheet(
-            "QPushButton { background: #e74c3c; color: #fff; border: none; "
-            "border-radius: 4px; font-weight: bold; font-size: 10px; }"
-            "QPushButton:hover { background: #c0392b; }"
-        )
-        self._remove_btn.clicked.connect(self._request_remove)
-        title_bar.addWidget(self._remove_btn)
+        self._remove_btn = None
 
         layout.addLayout(title_bar)
 

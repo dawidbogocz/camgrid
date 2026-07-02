@@ -85,10 +85,7 @@ class CameraGridWindow(QMainWindow):
     def _setup_window(self) -> None:
         self.setWindowTitle(self._config["title"])
         self.setStyleSheet("background-color: #0d0d1a;")
-        if self._config.get("fullscreen", False):
-            self.showFullScreen()
-        else:
-            self.showMaximized()
+        self.setMinimumSize(1024, 720)
 
     def _setup_cameras(self) -> None:
         for cam in self._config["cameras"]:
@@ -223,7 +220,10 @@ def main() -> None:
     app.setOrganizationName("CamGrid")
 
     window = CameraGridWindow(config, config_path)
-    window.show()
+    if config.get("fullscreen", False):
+        window.showFullScreen()
+    else:
+        window.showMaximized()
 
     sys.exit(app.exec())
 
