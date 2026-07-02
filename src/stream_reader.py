@@ -1,36 +1,35 @@
 """
-Stream reader for camera sources using FFmpeg subprocess.
+Stream reader for camera sources using OpenCV.
 
-Replaces OpenCV VideoCapture with a direct FFmpeg pipe for:
-- Minimal latency (nobuffer, low_delay, tcp transport)
-- No accumulated delay (we read at our own pace, old frames are dropped)
-- Proper RTSP handling (FFmpeg is the industry standard)
-- Hardware decoding support (vaapi/nvenc if available)
+Uses cv2.VideoCapture (which bundles FFmpeg internally, no separate
+ffmpeg install needed). The reader thread reads frames as fast as
+possible with no throttling, so the internal buffer stays nearly empty
+and we always get the freshest frame.
+
+On Windows OpenCV ships its own FFmpeg DLLs, so this works without
+installing anything extra.
 """
 
 import logging
-import re
-import subprocess as sp
 import time
 from threading import Event, Lock, Thread
 from typing import Optional
 
+import cv2
 import numpy as np
 from PySide6.QtGui import QImage
 
 logger = logging.getLogger("camgrid.stream")
 
-# Size of a raw BGR24 frame at common resolutions
-_FRAME_BYTE_DEPTH = 3  # BGR = 3 bytes per pixel
-
 
 class StreamReader:
-    """Reads frames from a camera stream via FFmpeg subprocess.
+    """Reads frames from a single camera stream with auto-reconnect.
 
-    Spawns an FFmpeg process that decodes the stream and outputs raw
-    BGR24 frames to stdout. The reader thread reads from the pipe at
-    its own pace — FFmpeg drops frames if we fall behind (vsync 0),
-    so there's no growing delay.
+    Runs a background thread that continuously reads frames at full speed
+    and keeps only the latest one. If the stream drops, it retries with
+    exponential backoff.
+
+    FPS control happens at the display level (CameraWidget), not here.
     """
 
     RETRY_DELAY_SECONDS: float = 3.0
@@ -41,9 +40,7 @@ class StreamReader:
         self.url = url
         self.protocol = protocol
 
-        self._process: Optional[sp.Popen] = None
-        self._frame_w = 0
-        self._frame_h = 0
+        self._cap: Optional[cv2.VideoCapture] = None
         self._frame: Optional[np.ndarray] = None
         self._qimage: Optional[QImage] = None
         self._frame_lock = Lock()
@@ -51,7 +48,6 @@ class StreamReader:
         self._thread: Optional[Thread] = None
         self._connected = False
         self._reconnect_count = 0
-        self._fps_limit: float = 0.0  # 0 = no limit
 
     # --- Public API ---
 
@@ -60,7 +56,12 @@ class StreamReader:
         return self._connected
 
     def start(self, fps_limit: float = 0.0) -> None:
-        self._fps_limit = fps_limit
+        """Start reading frames in a background thread.
+
+        Args:
+            fps_limit: Ignored — the reader runs at full speed.
+                       FPS control is at the display level.
+        """
         if self._thread and self._thread.is_alive():
             return
         self._stop_event.clear()
@@ -68,33 +69,47 @@ class StreamReader:
         self._thread.start()
 
     def stop(self) -> None:
+        """Signal the reader thread to stop and release resources."""
         self._stop_event.set()
-        self._kill_process()
         if self._thread:
             self._thread.join(timeout=3.0)
+        self._release()
 
     def get_frame(self) -> Optional[np.ndarray]:
+        """Get the most recent frame, or None if no frame is available."""
         with self._frame_lock:
             if self._frame is None:
                 return None
             return self._frame.copy()
 
     def get_qimage(self) -> Optional[QImage]:
+        """Get the most recent frame as a pre-converted RGB QImage.
+
+        Conversion happens in the reader thread, so this is a lightweight
+        shallow copy (implicit sharing). Safe to use after the lock is
+        released.
+        """
         with self._frame_lock:
             if self._qimage is not None:
-                return QImage(self._qimage)  # shallow copy (implicit sharing)
+                return QImage(self._qimage)  # shallow copy, refcount++
 
     def get_frame_size(self) -> tuple[int, int]:
+        """Get the (width, height) of the most recent frame."""
         with self._frame_lock:
             if self._frame is not None:
                 h, w = self._frame.shape[:2]
                 return (w, h)
-        return (self._frame_w, self._frame_h)
+        return (0, 0)
 
     # --- Internal ---
 
     def _read_loop(self) -> None:
-        """Background loop: connect via FFmpeg, read frames, reconnect on failure."""
+        """Background loop: connect, read frames, reconnect on failure.
+
+        Reads frames as fast as OpenCV delivers them — no FPS throttling.
+        This keeps the internal decoder buffer nearly empty so we always
+        get the freshest frame available.
+        """
         while not self._stop_event.is_set():
             try:
                 self._connect()
@@ -102,7 +117,7 @@ class StreamReader:
             except Exception as e:
                 logger.warning("%s: stream error: %s", self.name, e)
                 self._connected = False
-                self._kill_process()
+                self._release()
 
             if self._stop_event.is_set():
                 break
@@ -115,154 +130,39 @@ class StreamReader:
             logger.info("%s: reconnecting in %.0fs (attempt %d)", self.name, delay, self._reconnect_count)
             self._stop_event.wait(delay)
 
-    def _build_ffmpeg_cmd(self) -> list[str]:
-        """Build the FFmpeg command for minimal-latency streaming."""
-        cmd = [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel", "info",
-        ]
-
-        # RTSP-specific optimisations
-        if self.protocol == "rtsp":
-            cmd += [
-                "-rtsp_transport", "tcp",
-            ]
-        elif self.protocol in ("http", "https"):
-            cmd += [
-                "-fflags", "nobuffer",
-                "-flags", "low_delay",
-                "-max_delay", "0",
-            ]
-
-        cmd += [
-            "-fflags", "nobuffer",
-            "-flags", "low_delay",
-            "-max_delay", "0",
-            "-probesize", "32",
-            "-analyzeduration", "0",
-            "-i", self.url,
-            "-f", "rawvideo",
-            "-pix_fmt", "bgr24",
-            "-an", "-sn", "-dn",
-            "-vsync", "0",  # passthrough timestamps — ffmpeg won't duplicate/drop
-            "pipe:1",
-        ]
-        return cmd
-
-    def _parse_resolution_from_stderr(self, stderr: str) -> Optional[tuple[int, int]]:
-        """Parse video resolution from FFmpeg stderr output.
-
-        Looks for a line containing 'Stream #0:0' followed by a WxH pattern.
-        Returns (width, height) or None.
-        """
-        # Match: Stream #0:0 Video: h264 (High), yuv420p(...), 1920x1080 ...
-        # Require 3+ digits per side to avoid false matches on stuff like [0x1]
-        match = re.search(
-            r'Stream\s+#0:0.*?(\d{3,})x(\d{3,})',
-            stderr,
-            re.IGNORECASE,
-        )
-        if match:
-            return int(match.group(1)), int(match.group(2))
-        return None
-
     def _connect(self) -> None:
-        """Spawn the FFmpeg subprocess and detect resolution from stderr."""
-        self._kill_process()
+        """Open the video capture with protocol-specific settings."""
+        self._release()
 
-        cmd = self._build_ffmpeg_cmd()
-        logger.debug("%s: ffmpeg cmd: %s", self.name, " ".join(cmd))
+        backend = cv2.CAP_FFMPEG if self.protocol == "rtsp" else cv2.CAP_ANY
 
-        self._process = sp.Popen(
-            cmd,
-            stdout=sp.PIPE,
-            stderr=sp.PIPE,
-            bufsize=2 ** 20,  # 1 MB buffer
-        )
+        self._cap = cv2.VideoCapture(self.url, backend)
 
-        # Read stderr until we find the resolution or hit a timeout
-        stderr_buf = b""
-        deadline = time.monotonic() + 8.0  # 8-second timeout
-        resolution = None
+        # Minimise internal buffer — we want the freshest frame, not history
+        self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
-        while time.monotonic() < deadline:
-            line = self._process.stderr.readline()
-            if not line:
-                break  # EOF — process likely exited
-            stderr_buf += line
-
-            # Try to parse resolution from accumulated stderr
-            text = stderr_buf.decode("utf-8", errors="replace")
-            parsed = self._parse_resolution_from_stderr(text)
-            if parsed:
-                resolution = parsed
-                break
-
-        if resolution:
-            self._frame_w, self._frame_h = resolution
-        else:
-            # Fallback — log stderr for debugging
-            stderr_text = stderr_buf.decode("utf-8", errors="replace")[:500]
-            logger.warning(
-                "%s: could not detect resolution from stderr, using 640x480. "
-                "stderr: %s", self.name, stderr_text,
-            )
-            self._frame_w, self._frame_h = 640, 480
-
-        logger.info(
-            "%s: detected %dx%d",
-            self.name, self._frame_w, self._frame_h,
-        )
-
-        # Detach stderr — we no longer need it
-        try:
-            self._process.stderr.close()
-        except Exception:
-            pass
-
-        # Check if process is still alive
-        if self._process.poll() is not None:
-            raise ConnectionError(
-                f"FFmpeg exited (code {self._process.returncode}) during connect"
-            )
+        if not self._cap.isOpened():
+            raise ConnectionError(f"Failed to open stream: {self.url}")
 
         self._reconnect_count = 0
-        self._connected = True
-        logger.info("%s: ffmpeg connected to %s", self.name, self.url)
+        logger.info("%s: connected to %s", self.name, self.url)
 
     def _read_frames(self) -> None:
-        """Read raw BGR24 frames from the FFmpeg pipe as fast as possible.
+        """Read frames at full speed and keep only the latest.
 
-        Reads exactly w*h*3 bytes, reshapes to numpy, converts to QImage,
-        and stores the latest. No FPS throttling here — we drain the pipe
-        as fast as possible so ``self._frame`` always holds the freshest
-        frame. The display widget controls its own FPS via the QTimer.
+        No FPS throttling — reading as fast as possible keeps the
+        internal buffer drained so each read returns a fresh frame.
+        The display widget controls its own update rate via QTimer.
         """
-        if not self._process or not self._process.stdout:
-            return
-
-        frame_bytes = self._frame_w * self._frame_h * _FRAME_BYTE_DEPTH
-        pipe = self._process.stdout
-
         while not self._stop_event.is_set():
-            if self._process and self._process.poll() is not None:
-                logger.warning("%s: ffmpeg exited (code %d)", self.name, self._process.returncode)
+            if not self._cap or not self._cap.isOpened():
                 break
 
-            # Read exactly one frame's worth of raw bytes
-            raw_bytes = pipe.read(frame_bytes)
-
-            if not raw_bytes or len(raw_bytes) < frame_bytes:
-                logger.warning("%s: incomplete frame (%d / %d bytes)", self.name, len(raw_bytes), frame_bytes)
+            ret, frame = self._cap.read()
+            if not ret or frame is None:
                 break
 
-            # Reshape to numpy array (BGR format)
-            frame = np.frombuffer(raw_bytes, dtype=np.uint8).reshape(
-                (self._frame_h, self._frame_w, _FRAME_BYTE_DEPTH)
-            )
-
-            # Convert to RGB QImage (in reader thread, not main thread)
+            # Convert to RGB QImage in the reader thread (not main thread)
             qimg = self._bgr_to_qimage(frame)
 
             with self._frame_lock:
@@ -274,29 +174,24 @@ class StreamReader:
     def _bgr_to_qimage(bgr_frame: np.ndarray) -> QImage:
         """Convert BGR numpy frame to RGB QImage (owns its data)."""
         h, w = bgr_frame.shape[:2]
-        # Use stride to avoid issues with alignment
-        rgb = np.ascontiguousarray(bgr_frame[:, :, ::-1])  # BGR → RGB
+        rgb = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
         return QImage(
-            rgb.data.tobytes(), w, h, w * _FRAME_BYTE_DEPTH,
+            rgb.data.tobytes(), w, h, w * 3,
             QImage.Format.Format_RGB888,
         )
 
-    def _kill_process(self) -> None:
-        """Terminate the FFmpeg subprocess and clean up."""
+    def _release(self) -> None:
+        """Release the VideoCapture resources."""
         with self._frame_lock:
             self._frame = None
             self._qimage = None
             self._connected = False
-            if self._process:
+            if self._cap:
                 try:
-                    self._process.kill()
-                    self._process.wait(timeout=3.0)
+                    self._cap.release()
                 except Exception:
-                    try:
-                        self._process.kill()
-                    except Exception:
-                        pass
-                self._process = None
+                    pass
+                self._cap = None
 
     def __del__(self) -> None:
         self.stop()
