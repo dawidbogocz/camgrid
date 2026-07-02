@@ -1,55 +1,27 @@
 {
   "title": "Camera Grid",
   "fullscreen": false,
-  "fps": 15,
+  "fps": 30,
   "cameras": [
     {
       "name": "Camera 1",
       "url": "rtsp://192.168.1.100:554/stream1",
-      "protocol": "rtsp",
-      "frac": {
-        "x": 0.016667,
-        "y": 0.022222,
-        "width": 0.483333,
-        "height": 0.466667
-      },
-      "parent_size": { "width": 1200, "height": 900 }
+      "protocol": "rtsp"
     },
     {
       "name": "Camera 2",
-      "url": "http://192.168.1.101/video.mjpg",
-      "protocol": "http",
-      "frac": {
-        "x": 0.516667,
-        "y": 0.022222,
-        "width": 0.483333,
-        "height": 0.466667
-      },
-      "parent_size": { "width": 1200, "height": 900 }
+      "url": "rtsp://192.168.1.101:554/stream1",
+      "protocol": "rtsp"
     },
     {
       "name": "Camera 3",
-      "url": "https://192.168.1.102:8080/video",
-      "protocol": "https",
-      "frac": {
-        "x": 0.016667,
-        "y": 0.511111,
-        "width": 0.483333,
-        "height": 0.466667
-      },
-      "parent_size": { "width": 1200, "height": 900 }
+      "url": "rtsp://192.168.1.102:554/stream1",
+      "protocol": "rtsp"
     },
     {
       "name": "Camera 4",
-      "url": "rtsp://192.168.1.103:554/stream2",
-      "protocol": "rtsp",
-      "frac": {
-        "x": 0.516667,
-        "y": 0.511111,
-        "width": 0.483333,
-        "height": 0.466667
-      },
-      "parent_size": { "width": 1200, "height": 900 }
+      "url": "rtsp://192.168.1.103:554/stream1",
+      "protocol": "rtsp"
     }
   ]
 }

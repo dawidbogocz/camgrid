@@ -99,10 +99,6 @@ class CameraGridWindow(QMainWindow):
         add_btn.clicked.connect(self._add_camera)
         bar_layout.addWidget(add_btn)
 
-        auto_btn = self._make_btn("Auto Arrange", "#f39c12", "#e67e22")
-        auto_btn.clicked.connect(self._auto_arrange)
-        bar_layout.addWidget(auto_btn)
-
         bar_layout.addStretch()
 
         self._status_label = QLabel(
@@ -145,11 +141,6 @@ class CameraGridWindow(QMainWindow):
             self._status_label.setText(
                 f"{len(self._view._cameras_config)} cameras — drag to move, edges to resize"
             )
-
-    def _auto_arrange(self) -> None:
-        self._view._auto_arrange()
-        self._view._build()
-        self._status_label.setText(f"Auto-arranged {len(self._view._cameras_config)} cameras")
 
     def show_warning(self, title: str, message: str) -> None:
         QMessageBox.warning(self, title, message)

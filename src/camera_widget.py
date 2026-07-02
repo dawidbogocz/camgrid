@@ -14,6 +14,8 @@ import logging
 import os
 import platform
 import sys
+import threading
+import time
 from typing import Optional
 
 # --- VLC DLL auto-detection (Windows) ---
@@ -205,17 +207,33 @@ class CameraWidget(QWidget):
     # ------------------------------------------------------------------
 
     def stop(self) -> None:
-        """Stop VLC playback and release resources."""
-        try:
-            if self._vlc_player:
-                self._vlc_player.stop()
-        except Exception:
-            pass
-        try:
-            if self._vlc_instance:
-                self._vlc_instance.release()
-        except Exception:
-            pass
+        """Stop VLC playback and release resources (with 2-second timeout)."""
+        player = self._vlc_player
+        instance = self._vlc_instance
+        self._vlc_player = None
+        self._vlc_instance = None
+
+        if player is None:
+            return
+
+        # Stop VLC with a timeout — stop() can hang on RTSP disconnect
+        stop_done = threading.Event()
+
+        def _do_stop() -> None:
+            try:
+                player.stop()
+            except Exception:
+                pass
+            try:
+                if instance:
+                    instance.release()
+            except Exception:
+                pass
+            stop_done.set()
+
+        t = threading.Thread(target=_do_stop, daemon=True)
+        t.start()
+        stop_done.wait(timeout=2.0)  # don't wait forever
 
     def update_size_label(self) -> None:
         pass  # not needed
