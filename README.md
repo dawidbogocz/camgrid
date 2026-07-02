@@ -1,92 +1,91 @@
 # Camera Grid
 
-A lightweight desktop app that displays multiple IP camera feeds in a configurable grid. Works with RTSP, HTTP, and HTTPS camera streams on Windows, Linux, and macOS.
+A lightweight desktop app that displays multiple IP camera feeds in a draggable, resizable layout. Works with RTSP and HTTP camera streams on Windows, Linux, and macOS.
 
-No cloud, no subscriptions, no web server — each PC runs its own client with its own layout.
+No cloud, no subscriptions, no web server — just a native app with VLC-powered video rendering.
 
-![screenshot placeholder](https://img.shields.io/badge/status-stable-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![PySide6](https://img.shields.io/badge/GUI-PySide6-41cd52)
+![VLC](https://img.shields.io/badge/Video-VLC-orange)
 
 ---
 
 ## Features
 
-- **Multi-camera grid** — View any number of cameras in a grid (1x1 up to 4x4+)
-- **RTSP & HTTP streams** — Supports RTSP (TCP/UDP) and MJPEG/HTTPS streams
-- **Auto-reconnect** — Drops and reconnects automatically with exponential backoff
-- **Runtime layout switching** — Press 1-4 or click buttons to change grid on the fly
-- **Fullscreen mode** — Press F for fullscreen, Escape to exit
-- **Per-PC configuration** — Each machine gets its own `config.json` with different cameras and layout
-- **Low overhead** — Native Qt6 app, no browser, no shared infrastructure
-- **Standalone binary** — Package with PyInstaller for zero-dependency deployment
+- **Free-form camera layout** — Drag cameras anywhere, resize from any edge, they snap face-to-face like Windows windows
+- **RTSP & HTTP streams** — Supports RTSP (TCP) and HTTP/HTTPS streams
+- **Native VLC rendering** — VLC handles decoding and rendering in C/C++ with hardware acceleration. Smooth, like OBS.
+- **Auto-reconnect** — VLC reconnects automatically if the stream drops
+- **Responsive scaling** — Layout scales proportionally when you resize the window
+- **Auto-save** — Camera positions are saved automatically as you move them
+- **Per-PC configuration** — Each machine gets its own `config.json` with different cameras
+- **Standalone binary** — Package with PyInstaller for deployment
 
 ## Quick start
 
+### Prerequisites
+- **VLC media player** must be installed ([videolan.org/vlc](https://www.videolan.org/vlc/))
+
+### Setup
 ```bash
-# Setup
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 
-# Configure
 cp config.example.json config.json
 # Edit config.json with your camera URLs
 
-# Run
 python -m src.main
 ```
 
-See [tutorials/SETUP.md](tutorials/SETUP.md) for detailed setup and [tutorials/CUSTOMIZATION.md](tutorials/CUSTOMIZATION.md) for config options.
+See [tutorials/SETUP.md](tutorials/SETUP.md) for detailed setup.
 
-## Keyboard shortcuts
+## Usage
 
-| Key | Action |
-|-----|--------|
-| `1` | Switch to 1x1 grid |
-| `2` | Switch to 2x2 grid |
-| `3` | Switch to 3x3 grid |
-| `4` | Switch to 4x4 grid |
-| `F` | Toggle fullscreen |
-| `Escape` | Exit fullscreen |
+| Action | How |
+|--------|-----|
+| Move a camera | Drag by the green title bar |
+| Resize a camera | Drag any edge or corner |
+| Snap to edge | Drag near another camera — edges snap face-to-face |
+| Add a camera | Click "+ Add Camera" in the toolbar |
+| Fullscreen | Set `"fullscreen": true` in config or press F11 |
+| Exit | Close the window — layout auto-saves |
 
 ## Architecture
 
 ```
 camgrid/
 ├── src/
-│   ├── main.py           # Entry point, window setup, lifecycle
+│   ├── main.py           # Entry point, window setup, toolbar
 │   ├── config.py         # JSON config loader with validation
-│   ├── stream_reader.py  # OpenCV stream reader with auto-reconnect
-│   ├── camera_widget.py  # Single camera display (QLabel + name overlay)
-│   └── grid_widget.py    # Dynamic grid layout with control bar
+│   ├── camera_widget.py  # VLC-powered camera widget with drag/resize/snap
+│   └── camera_view.py    # Canvas that holds and manages all camera widgets
 ├── tutorials/
 │   ├── SETUP.md           # Installation and testing guide
 │   └── CUSTOMIZATION.md   # Config format, cameras, troubleshooting
-├── config.example.json    # Example config with all fields
+├── config.example.json    # Example config
 ├── requirements.txt       # Python dependencies
 └── README.md
 ```
 
-### Data flow
+### Video pipeline
 
 ```
-Camera (RTSP/HTTP)  ──>  StreamReader (threaded)
+Camera (RTSP/HTTP)  ──>  VLC engine (C/C++, HW accelerated)
                                 │
-                    QTimer pulls latest frame
+                         CameraWidget (Qt native window)
                                 │
-                         CameraWidget
-                                │
-                    Arranged in GridWidget
-                                │
-                    Displayed in CameraGridWindow
+                         CameraView (canvas with snapping)
 ```
+
+VLC renders directly into the Qt widget via native window handle — no Python frame processing, no QPainter, no frame copies.
 
 ## Deployment to multiple PCs
 
-1. Build the binary on one machine: `pyinstaller --onefile --windowed src/main.py --name CameraGrid`
-2. On each target PC, place the `.exe` + a `config.json` with that PC's specific cameras and layout
-3. Run — no Python or dependencies needed
+1. Install VLC on each PC (one-time)
+2. Build the binary: `pyinstaller --onefile --windowed --name CameraGrid src/main.py`
+3. Copy `CameraGrid.exe` + your `config.json` to each PC's folder
+4. Run — no Python or extra dependencies needed
 
 ## License
 

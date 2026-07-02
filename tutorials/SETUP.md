@@ -2,9 +2,11 @@
 
 ## Prerequisites
 
-- **Python 3.9+** — check with `python --version` on Windows or `python3 --version` on Linux
+- **Python 3.9+** — check with `python --version` (Windows) or `python3 --version` (Linux/macOS)
 - **pip** — Python package manager (comes with Python)
-- **Git** (optional, for cloning)
+- **VLC media player** — **required.** Download from [videolan.org/vlc](https://www.videolan.org/vlc/) and install it.
+  - The app uses VLC's engine to decode and render video. No VLC = no video.
+  - On Windows, VLC is auto-detected from `C:\Program Files\VideoLAN\VLC\`
 
 ## 1. Download the project
 
@@ -45,7 +47,7 @@ pip install -r requirements.txt
 
 This installs:
 - **PySide6** — the GUI framework (Qt6 for Python)
-- **opencv-python** — video stream reading (RTSP, HTTP, MJPEG)
+- **python-vlc** — Python bindings for VLC
 
 ## 4. Create your config file
 
@@ -61,71 +63,47 @@ Now edit `config.json` with your actual camera URLs. See [CUSTOMIZATION.md](CUST
 python -m src.main
 ```
 
-### First-time test with built-in test stream
+The app opens maximized with your cameras in a free-form layout. Drag cameras by the title bar, resize from edges, and they snap together like Windows windows.
 
-To verify it works without real cameras, use a public test stream:
+### First-time test
 
 ```json
 {
-  "title": "Test Cameras",
-  "layout": "2x2",
-  "fps": 15,
+  "title": "Test",
   "cameras": [
     {
-      "name": "Test Stream 1",
-      "url": "rtsp://rtsp.stream/pattern",
+      "name": "Test Stream",
+      "url": "rtsp://your-camera-ip:554/stream1",
       "protocol": "rtsp"
-    },
-    {
-      "name": "Test Stream 2",
-      "url": "http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
-      "protocol": "http"
     }
   ]
 }
 ```
 
-> **Note:** Public test RTSP streams may not always be available. If one doesn't work, try searching for "public rtsp test stream" or use local file paths for testing (see below).
-
-## 6. Build a standalone .exe (Windows) / binary (Linux)
+## 6. Build a standalone .exe
 
 To distribute to other computers without requiring Python:
 
 ```bash
 pip install pyinstaller
-pyinstaller --onefile --windowed --add-data "config.example.json:." --name "CameraGrid" src/main.py
+pyinstaller --onefile --windowed --name "CameraGrid" src/main.py
 ```
 
 The executable will be in the `dist/` folder. Copy it + your `config.json` to any PC.
 
-**Multi-PC deployment:**
-1. Build the .exe once
-2. On each PC, place:
-   - `CameraGrid.exe`
-   - `config.json` (with that PC's specific camera URLs and grid layout)
+**Deployment checklist per PC:**
+1. Install VLC (one-time, 5 minutes)
+2. Drop `CameraGrid.exe` + `config.json` in a folder
+3. Double-click `CameraGrid.exe`
 
-## 7. Testing with local video files (no cameras needed)
+## 7. Testing with local video files
 
-If you don't have cameras yet, you can test with local video files:
+VLC can also play local files — just point to an MP4/AVI on disk:
 
 ```json
 {
-  "title": "Local Test",
-  "layout": "2x2",
-  "fps": 30,
-  "cameras": [
-    {
-      "name": "Sample Video 1",
-      "url": "/home/user/videos/test1.mp4",
-      "protocol": "http"
-    },
-    {
-      "name": "Sample Video 2",
-      "url": "C:\\Users\\user\\Videos\\test2.mp4",
-      "protocol": "http"
-    }
-  ]
+  "name": "Local Test",
+  "url": "C:\\Users\\user\\Videos\\test.mp4",
+  "protocol": "http"
 }
 ```
-
-OpenCV reads local files too — just point to MP4/AVI files on disk.

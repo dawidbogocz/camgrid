@@ -2,16 +2,15 @@
 
 ## Config file format
 
-The app reads `config.json` from the project root. You can also set the `CAMGRID_CONFIG` environment variable to point to a different path.
+The app reads `config.json` from the same folder as the executable (or from the project root when running from source). You can also set the `CAMGRID_CONFIG` environment variable to point to a different path.
 
 ### Full schema
 
 ```json
 {
   "title": "My Camera Grid",
-  "layout": "3x3",
-  "fullscreen": true,
-  "fps": 20,
+  "fullscreen": false,
+  "fps": 30,
   "cameras": [
     {
       "name": "Front Door",
@@ -30,66 +29,64 @@ The app reads `config.json` from the project root. You can also set the `CAMGRID
 | Field | Required | Default | Description |
 |-------|----------|---------|-------------|
 | `title` | No | `"Camera Grid"` | Window title |
-| `layout` | No | `"2x2"` | Grid format `"rows x cols"` |
 | `fullscreen` | No | `false` | Start in fullscreen |
-| `fps` | No | `15` | Target FPS per camera |
+| `fps` | No | `30` | Display frame rate (1–60). Higher = smoother, more CPU |
 | `cameras` | Yes | — | Array of camera objects |
 
 ### Camera object
 
 | Field | Required | Default | Description |
 |-------|----------|---------|-------------|
-| `name` | Yes | — | Display name in the grid |
+| `name` | Yes | — | Display name on the title bar |
 | `url` | Yes | — | RTSP/HTTP/HTTPS URL or local file path |
 | `protocol` | No | `"rtsp"` | `"rtsp"`, `"http"`, or `"https"` |
 
-## Changing the grid
+## Layout
 
-### per-PC layouts
+Unlike traditional grid viewers, Camera Grid uses a **free-form layout**. Each camera is an independent window that you can:
 
-Copy `config.json` to each computer and edit the `layout` field. Examples:
+- **Drag** by the green title bar to reposition
+- **Resize** from any edge or corner
+- **Snap** face-to-face with other cameras when edges are close
 
-- `"1x1"` — single camera, full screen
-- `"2x2"` — 4 cameras in a 2x2 grid
-- `"3x3"` — 9 cameras
-- `"2x3"` — 2 rows, 3 columns (6 cameras)
-- `"3x2"` — 3 rows, 2 columns (6 cameras)
-- `"4x4"` — 16 cameras
+The first time you run the app with new cameras (no saved positions), they auto-arrange in a grid. After that, every move is saved automatically to `config.json`.
 
-### At runtime
+If you delete `config.json`, the app will auto-arrange again on next launch.
 
-Press **1**, **2**, **3**, or **4** to instantly switch between 1x1, 2x2, 3x3, 4x4 layouts. You can also click the layout buttons at the bottom of the window.
+## Saving layout
+
+Camera positions save automatically **800ms after you stop dragging/resizing**. They're also saved when you close the app. No save button needed.
+
+The config file stores positions as fractions (0.0–1.0), so the layout scales to any screen size.
 
 ## Adding/removing cameras
 
-Edit the `cameras` array in `config.json`, then restart the app.
+Click the **"+ Add Camera"** button in the toolbar to add a camera at runtime. It'll appear at a free spot in the layout.
 
+To remove a camera permanently, edit `config.json` directly:
 ```json
 {
   "cameras": [
     { "name": "Warehouse A1", "url": "rtsp://10.0.0.50:554/ch1", "protocol": "rtsp" },
-    { "name": "Warehouse A2", "url": "rtsp://10.0.0.50:554/ch2", "protocol": "rtsp" },
     { "name": "Parking Lot", "url": "http://10.0.0.60/mjpg", "protocol": "http" }
   ]
 }
 ```
-
-> **Grid limit:** If you add 6 cameras but your layout is "2x2", only the first 4 will show. Increase the layout size to see all cameras.
 
 ## RTSP tips
 
 - Add `/h264` or `/ch1/main` suffixes depending on your camera brand
 - For Hikvision: `rtsp://user:pass@192.168.1.100:554/Streaming/Channels/101`
 - For Dahua: `rtsp://user:pass@192.168.1.100:554/cam/realmonitor?channel=1&subtype=0`
-- For RTSP over TCP (more reliable): try adding `?tcp` to the URL or set OpenCV backend
+- VLC uses TCP transport for RTSP, which is more reliable than UDP
+- Authentication goes in the URL: `rtsp://admin:password@192.168.1.100:554/stream`
 
 ## Troubleshooting
 
 | Symptom | Likely fix |
 |---------|-----------|
-| "No Signal" shown | Camera URL is wrong or unreachable — ping it from that PC |
-| "Reconnecting..." flashing | Weak network — try reducing FPS to 5-10 |
-| High CPU usage | Lower FPS in config (try 10 instead of 15) |
-| Stream lags behind real-time | Your network can't handle all streams at once — reduce cameras per grid or lower FPS |
-| Black screen on Windows | Install Visual C++ Redistributable (OpenCV needs it) |
-| RTSP doesn't connect | Some cameras require authentication in the URL: `rtsp://admin:password@192.168.1.100:554/stream` |
+| VLC DLL not found | Install VLC from [videolan.org](https://www.videolan.org/vlc/) |
+| Black screen/camera won't connect | Camera URL is wrong or unreachable — test the URL in VLC first |
+| Video is laggy/stuttering | Lower the network distance or increase network bandwidth |
+| One camera goes white for a sec | VLC reconnecting — normal for unstable connections |
+| Close freezes for a few seconds | VLC is waiting for RTSP disconnect — it times out after 2 seconds |
