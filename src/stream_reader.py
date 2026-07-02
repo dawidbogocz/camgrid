@@ -9,6 +9,7 @@ Replaces OpenCV VideoCapture with a direct FFmpeg pipe for:
 """
 
 import logging
+import re
 import subprocess as sp
 import time
 from threading import Event, Lock, Thread
@@ -149,38 +150,26 @@ class StreamReader:
         ]
         return cmd
 
-    def _detect_resolution(self) -> tuple[int, int]:
-        """Use ffprobe to get the stream resolution."""
-        try:
-            result = sp.run(
-                [
-                    "ffprobe", "-v", "quiet",
-                    "-select_streams", "v:0",
-                    "-show_entries", "stream=width,height",
-                    "-of", "csv=p=0",
-                    self.url,
-                ],
-                capture_output=True, text=True, timeout=10,
-            )
-            if result.returncode == 0 and result.stdout.strip():
-                parts = result.stdout.strip().split(",")
-                if len(parts) == 2:
-                    return int(parts[0]), int(parts[1])
-        except Exception as e:
-            logger.warning("%s: ffprobe failed: %s", self.name, e)
-        return 640, 480  # fallback
+    def _parse_resolution_from_stderr(self, stderr: str) -> Optional[tuple[int, int]]:
+        """Parse video resolution from FFmpeg stderr output.
+
+        Looks for a line containing 'Stream #0:0' followed by a WxH pattern.
+        Returns (width, height) or None.
+        """
+        # Match: Stream #0:0 Video: h264 (High), yuv420p(...), 1920x1080 ...
+        # Require 3+ digits per side to avoid false matches on stuff like [0x1]
+        match = re.search(
+            r'Stream\s+#0:0.*?(\d{3,})x(\d{3,})',
+            stderr,
+            re.IGNORECASE,
+        )
+        if match:
+            return int(match.group(1)), int(match.group(2))
+        return None
 
     def _connect(self) -> None:
-        """Spawn the FFmpeg subprocess and detect resolution."""
+        """Spawn the FFmpeg subprocess and detect resolution from stderr."""
         self._kill_process()
-
-        # Detect resolution first so we know how many bytes to read per frame
-        self._frame_w, self._frame_h = self._detect_resolution()
-        frame_bytes = self._frame_w * self._frame_h * _FRAME_BYTE_DEPTH
-        logger.info(
-            "%s: detected %dx%d (%d bytes/frame)",
-            self.name, self._frame_w, self._frame_h, frame_bytes,
-        )
 
         cmd = self._build_ffmpeg_cmd()
         logger.debug("%s: ffmpeg cmd: %s", self.name, " ".join(cmd))
@@ -188,14 +177,55 @@ class StreamReader:
         self._process = sp.Popen(
             cmd,
             stdout=sp.PIPE,
-            stderr=sp.DEVNULL,  # we don't need stderr after ffprobe
+            stderr=sp.PIPE,
             bufsize=2 ** 20,  # 1 MB buffer
         )
 
-        # Small delay to let ffmpeg start up and connect
-        time.sleep(0.5)
+        # Read stderr until we find the resolution or hit a timeout
+        stderr_buf = b""
+        deadline = time.monotonic() + 8.0  # 8-second timeout
+        resolution = None
+
+        while time.monotonic() < deadline:
+            line = self._process.stderr.readline()
+            if not line:
+                break  # EOF — process likely exited
+            stderr_buf += line
+
+            # Try to parse resolution from accumulated stderr
+            text = stderr_buf.decode("utf-8", errors="replace")
+            parsed = self._parse_resolution_from_stderr(text)
+            if parsed:
+                resolution = parsed
+                break
+
+        if resolution:
+            self._frame_w, self._frame_h = resolution
+        else:
+            # Fallback — log stderr for debugging
+            stderr_text = stderr_buf.decode("utf-8", errors="replace")[:500]
+            logger.warning(
+                "%s: could not detect resolution from stderr, using 640x480. "
+                "stderr: %s", self.name, stderr_text,
+            )
+            self._frame_w, self._frame_h = 640, 480
+
+        logger.info(
+            "%s: detected %dx%d",
+            self.name, self._frame_w, self._frame_h,
+        )
+
+        # Detach stderr — we no longer need it
+        try:
+            self._process.stderr.close()
+        except Exception:
+            pass
+
+        # Check if process is still alive
         if self._process.poll() is not None:
-            raise ConnectionError(f"FFmpeg exited immediately (code {self._process.returncode})")
+            raise ConnectionError(
+                f"FFmpeg exited (code {self._process.returncode}) during connect"
+            )
 
         self._reconnect_count = 0
         self._connected = True
