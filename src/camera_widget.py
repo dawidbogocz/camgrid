@@ -12,8 +12,6 @@ scales proportionally on window resize.
 import logging
 from typing import Optional
 
-import cv2
-import numpy as np
 from PySide6.QtCore import Qt, QRect, QRectF, QTimer
 from PySide6.QtGui import QImage, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
@@ -164,14 +162,14 @@ class CameraWidget(QWidget):
     # ======================================================================
 
     def _update_frame(self) -> None:
-        frame = self.reader.get_frame()
-        if frame is not None and self.reader.connected:
+        qimg = self.reader.get_qimage()
+        if qimg is not None and self.reader.connected:
             if not self._connected:
                 self._connected = True
                 self.setStyleSheet(
                     "background-color: #1a1a2e; border: 1px solid #2ecc71; border-radius: 6px;"
                 )
-            self._display_frame(frame)
+            self._video_canvas.set_image(qimg)
         else:
             if self._connected:
                 self._connected = False
@@ -181,19 +179,6 @@ class CameraWidget(QWidget):
             self._video_canvas.set_placeholder(
                 "Reconnecting..." if self.reader.connected else "No Signal"
             )
-
-    def _display_frame(self, frame: np.ndarray) -> None:
-        """Convert OpenCV BGR frame to QImage and paint directly."""
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        h, w, ch = rgb.shape
-
-        # Create QImage from the frame data (no copy if possible)
-        # QImage can take a pointer to existing data — but we need the data to
-        # stay alive until the QImage is painted. Since we use it immediately
-        # in paintEvent (triggered by update()), we make a copy for safety.
-        qimg = QImage(rgb.data.tobytes(), w, h, ch * w, QImage.Format.Format_RGB888)
-
-        self._video_canvas.set_image(qimg)
 
     # ======================================================================
     # Hit testing for resize zones

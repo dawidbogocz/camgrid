@@ -13,6 +13,7 @@ from typing import Optional
 
 import cv2
 import numpy as np
+from PySide6.QtGui import QImage
 
 logger = logging.getLogger("camgrid.stream")
 
@@ -34,6 +35,7 @@ class StreamReader:
 
         self._cap: Optional[cv2.VideoCapture] = None
         self._frame: Optional[np.ndarray] = None
+        self._qimage: Optional[QImage] = None
         self._frame_lock = Lock()
         self._stop_event = Event()
         self._thread: Optional[Thread] = None
@@ -77,6 +79,17 @@ class StreamReader:
             if self._frame is None:
                 return None
             return self._frame.copy()
+
+    def get_qimage(self) -> Optional[QImage]:
+        """Get the most recent frame as a pre-converted RGB QImage.
+
+        The conversion (BGR→RGB, tobytes) happens in the reader thread,
+        so the main thread only needs to paint this — no CPU work involved.
+        Returns a shallow copy (implicit sharing), safe to use after unlock.
+        """
+        with self._frame_lock:
+            if self._qimage is not None:
+                return QImage(self._qimage)  # shallow copy, refcount++
 
     def get_frame_size(self) -> tuple[int, int]:
         """Get the (width, height) of the stream, or (0, 0) if unknown."""
@@ -155,11 +168,22 @@ class StreamReader:
             with self._frame_lock:
                 self._frame = frame
                 self._connected = True
+                # Pre-convert to RGB QImage in the reader thread
+                try:
+                    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    h, w, ch = rgb.shape
+                    self._qimage = QImage(
+                        rgb.data.tobytes(), w, h, ch * w,
+                        QImage.Format.Format_RGB888
+                    )
+                except Exception:
+                    self._qimage = None
 
     def _release(self) -> None:
         """Release the VideoCapture resources."""
         with self._frame_lock:
             self._frame = None
+            self._qimage = None
             self._connected = False
             if self._cap:
                 try:
