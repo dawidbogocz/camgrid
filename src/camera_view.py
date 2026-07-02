@@ -95,11 +95,13 @@ class CameraView(QWidget):
         cameras: list[dict],  # list of {"name", "url", "protocol"}
         fractions: Optional[list[Optional[tuple[float, float, float, float]]]] = None,
         config_path: Optional[Path] = None,
+        db_mode: bool = False,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self._cameras_config = list(cameras)  # keep config entries for saving
         self._config_path = config_path
+        self._db_mode = db_mode
         self._cam_widgets: list[CameraWidget] = []
         self._fractions: list[Optional[tuple[float, float, float, float]]] = []
         self._window_title = "Camera Grid"
@@ -303,17 +305,16 @@ class CameraView(QWidget):
             if frac is None:
                 frac = (0.02, 0.02, 0.35, 0.35)
             fx, fy, fw, fh = frac
-            cameras_data.append({
-                "name": cam_conf["name"],
-                "url": cam_conf["url"],
-                "protocol": cam_conf.get("protocol", "rtsp"),
-                "frac": {
-                    "x": round(fx, 6),
-                    "y": round(fy, 6),
-                    "width": round(fw, 6),
-                    "height": round(fh, 6),
-                },
-            })
+            entry = {"name": cam_conf["name"], "frac": {
+                "x": round(fx, 6), "y": round(fy, 6),
+                "width": round(fw, 6), "height": round(fh, 6),
+            }}
+            # In DB mode, don't save URL/protocol — they stay in the DB
+            # Only positions are persisted so layout survives reloads
+            if not self._db_mode:
+                entry["url"] = cam_conf["url"]
+                entry["protocol"] = cam_conf.get("protocol", "rtsp")
+            cameras_data.append(entry)
 
         config = {
             "title": self._window_title,
@@ -321,6 +322,17 @@ class CameraView(QWidget):
             "fps": 30,
             "cameras": cameras_data,
         }
+
+        # Keep the database section if we're in DB mode
+        # so next launch still connects to MySQL for camera URLs
+        if self._db_mode and self._config_path and self._config_path.exists():
+            try:
+                with open(self._config_path, "r") as f_existing:
+                    existing = json.load(f_existing)
+                if "database" in existing:
+                    config["database"] = existing["database"]
+            except Exception:
+                pass
 
         try:
             tmp_path = self._config_path.with_suffix(".json.tmp")

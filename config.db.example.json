@@ -1,0 +1,14 @@
+{
+  "title": "Camera Grid",
+  "fullscreen": false,
+  "fps": 30,
+
+  "database": {
+    "host": "192.168.1.50",
+    "port": 3306,
+    "user": "camgrid",
+    "password": "your_password_here",
+    "database": "camera_system",
+    "query": "SELECT name, url, protocol FROM cameras WHERE hostname = '{hostname}' OR ip_address = '{ip}'"
+  }
+}

@@ -7,6 +7,10 @@ Usage:
 All cameras use VLC for hardware-accelerated video playback directly
 into Qt widgets. No frame decoding in Python — smooth as OBS.
 Cameras are freely draggable, resizable, and snap like Windows windows.
+
+Camera sources:
+  - config.json ``cameras`` list (original mode)
+  - config.json ``database`` section → MySQL query (URLs hidden from users)
 """
 
 import logging
@@ -29,9 +33,11 @@ from PySide6.QtWidgets import (
 try:
     from .camera_view import CameraDialog, CameraView
     from .config import ConfigError, find_config, load
+    from .database import fetch_cameras
 except ImportError:
     from camera_view import CameraDialog, CameraView
     from config import ConfigError, find_config, load
+    from database import fetch_cameras
 
 logger = logging.getLogger("camgrid")
 
@@ -66,10 +72,11 @@ def _load_fractions(
 class CameraGridWindow(QMainWindow):
     """Main application window."""
 
-    def __init__(self, config: dict, config_path: Path) -> None:
+    def __init__(self, config: dict, config_path: Path, db_mode: bool = False) -> None:
         super().__init__()
         self._config = config
         self._config_path = config_path
+        self._db_mode = db_mode
         self._setup_window()
         self._setup_view()
 
@@ -99,9 +106,22 @@ class CameraGridWindow(QMainWindow):
         bar_layout.addWidget(title_label)
         bar_layout.addStretch()
 
-        add_btn = self._make_btn("+ Add Camera", "#2ecc71", "#27ae60")
-        add_btn.clicked.connect(self._add_camera)
-        bar_layout.addWidget(add_btn)
+        db_indicator = QLabel()
+        if self._db_mode:
+            db_indicator.setText(" DB")
+            db_indicator.setStyleSheet(
+                "color: #2ecc71; font-size: 11px; font-weight: 600; "
+                "background: #1a3a1a; border: 1px solid #2ecc71; "
+                "border-radius: 3px; padding: 2px 6px;"
+            )
+        else:
+            db_indicator.setText(" Local")
+            db_indicator.setStyleSheet(
+                "color: #888; font-size: 11px; font-weight: 600; "
+                "background: #1a1a2a; border: 1px solid #444; "
+                "border-radius: 3px; padding: 2px 6px;"
+            )
+        bar_layout.addWidget(db_indicator)
 
         bar_layout.addStretch()
 
@@ -119,6 +139,7 @@ class CameraGridWindow(QMainWindow):
             cameras=self._config["cameras"],
             fractions=fractions,
             config_path=self._config_path,
+            db_mode=self._db_mode,
         )
         self._view.set_window_title(self._config.get("title", "Camera Grid"))
         layout.addWidget(self._view, stretch=1)
@@ -133,18 +154,6 @@ class CameraGridWindow(QMainWindow):
             f"QPushButton:hover {{ background: {hover}; }}"
         )
         return btn
-
-    def _add_camera(self) -> None:
-        dialog = CameraDialog(parent=self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            data = dialog.get_data()
-            if not data["name"] or not data["url"]:
-                QMessageBox.warning(self, "Invalid", "Name and URL are required.")
-                return
-            self._view.add_camera(data["name"], data["url"], data.get("protocol", "rtsp"))
-            self._status_label.setText(
-                f"{len(self._view._cameras_config)} cameras — drag to move, edges to resize"
-            )
 
     def show_warning(self, title: str, message: str) -> None:
         QMessageBox.warning(self, title, message)
@@ -181,16 +190,45 @@ def main() -> None:
         print(f"CONFIG ERROR: {e}")
         sys.exit(1)
 
-    logger.info(
-        "Starting Camera Grid: %d cameras",
-        len(config["cameras"]),
-    )
+    db_mode = bool(config.get("database"))
+
+    # Load cameras from DB if configured
+    if db_mode:
+        logger.info("Database source configured — fetching cameras from MySQL...")
+        try:
+            cameras = fetch_cameras(config["database"])
+            if not cameras:
+                print("WARNING: No cameras returned from database for this hostname.")
+                print("Check that the hostname maps to cameras in your DB.")
+                sys.exit(1)
+
+            # Merge saved positions from config by camera name
+            # This preserves the user's layout across reloads
+            saved_cameras = {
+                c["name"]: c for c in config.get("cameras", [])
+                if isinstance(c, dict) and "name" in c and "frac" in c
+            }
+            for cam in cameras:
+                saved = saved_cameras.get(cam["name"])
+                if saved:
+                    cam["frac"] = saved["frac"]
+
+            config["cameras"] = cameras
+            logger.info("Loaded %d cameras from DB", len(cameras))
+        except (ConnectionError, RuntimeError) as e:
+            print(f"DATABASE ERROR: {e}")
+            sys.exit(1)
+    else:
+        logger.info(
+            "Starting Camera Grid: %d cameras",
+            len(config["cameras"]),
+        )
 
     app = QApplication(sys.argv)
     app.setApplicationName("Camera Grid")
     app.setOrganizationName("CamGrid")
 
-    window = CameraGridWindow(config, config_path)
+    window = CameraGridWindow(config, config_path, db_mode=db_mode)
     if config.get("fullscreen", False):
         window.showFullScreen()
     else:

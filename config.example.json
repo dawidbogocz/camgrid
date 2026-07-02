@@ -2,6 +2,7 @@
   "title": "Camera Grid",
   "fullscreen": false,
   "fps": 30,
+
   "cameras": [
     {
       "name": "Camera 1",
