@@ -80,7 +80,7 @@ def validate(data: dict[str, Any]) -> None:
         if protocol not in ("rtsp", "http", "https"):
             raise ConfigError(f"Camera at index {i}: 'protocol' must be 'rtsp', 'http', or 'https'")
 
-    fps = data.get("fps", 15)
+    fps = data.get("fps", 30)
     if not isinstance(fps, int) or fps < 1 or fps > 60:
         raise ConfigError("'fps' must be an integer between 1 and 60")
 
@@ -119,7 +119,7 @@ def load(path: Path | None = None) -> dict[str, Any]:
     # Apply defaults
     data.setdefault("title", "Camera Grid")
     data.setdefault("fullscreen", False)
-    data.setdefault("fps", 15)
+    data.setdefault("fps", 30)
     data.setdefault("cameras", [])
 
     validate(data)

@@ -93,7 +93,7 @@ class CameraWidget(QWidget):
     """A camera widget that shows video, can be dragged (by the label bar),
     resized from any edge/corner, and snaps to other cameras / parent edges."""
 
-    def __init__(self, reader: StreamReader, index: int, fps: int = 15,
+    def __init__(self, reader: StreamReader, index: int, fps: int = 30,
                  parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.reader = reader

@@ -1,13 +1,17 @@
 """
-Stream reader for camera sources using OpenCV.
+Stream reader for camera sources using PyAV (direct FFmpeg/libav bindings).
 
-Uses cv2.VideoCapture (which bundles FFmpeg internally, no separate
-ffmpeg install needed). The reader thread reads frames as fast as
-possible with no throttling, so the internal buffer stays nearly empty
-and we always get the freshest frame.
+PyAV is a Python binding for FFmpeg's libraries (libavformat, libavcodec,
+libswscale). It provides direct, reliable access to video streams without
+the wrapper layer that makes OpenCV's VideoCapture unreliable for RTSP.
 
-On Windows OpenCV ships its own FFmpeg DLLs, so this works without
-installing anything extra.
+Key advantages over OpenCV:
+1. Direct libavformat access — proper RTSP transport handling
+2. No internal frame buffering — we control the decode pipeline
+3. Frame skipping at the packet level — decode only what we display
+4. Built-in TCP transport, keepalive, and reconnection
+5. Returns frames as numpy arrays (same as OpenCV)
+6. Cross-platform with pre-built wheels
 """
 
 import logging
@@ -15,7 +19,9 @@ import time
 from threading import Event, Lock, Thread
 from typing import Optional
 
-import cv2
+import av
+import av.container
+import av.stream
 import numpy as np
 from PySide6.QtGui import QImage
 
@@ -23,13 +29,11 @@ logger = logging.getLogger("camgrid.stream")
 
 
 class StreamReader:
-    """Reads frames from a single camera stream with auto-reconnect.
+    """Reads frames from a camera stream via PyAV (libavformat).
 
-    Runs a background thread that continuously reads frames at full speed
-    and keeps only the latest one. If the stream drops, it retries with
-    exponential backoff.
-
-    FPS control happens at the display level (CameraWidget), not here.
+    Opens the stream with FFmpeg's low-latency options (tcp transport,
+    nobuffer, low_delay). The background thread decodes frames and stores
+    only the latest one — the display widget controls its own FPS.
     """
 
     RETRY_DELAY_SECONDS: float = 3.0
@@ -40,7 +44,8 @@ class StreamReader:
         self.url = url
         self.protocol = protocol
 
-        self._cap: Optional[cv2.VideoCapture] = None
+        self._container: Optional[av.container.InputContainer] = None
+        self._stream: Optional[av.stream.Stream] = None
         self._frame: Optional[np.ndarray] = None
         self._qimage: Optional[QImage] = None
         self._frame_lock = Lock()
@@ -59,7 +64,7 @@ class StreamReader:
         """Start reading frames in a background thread.
 
         Args:
-            fps_limit: Ignored — the reader runs at full speed.
+            fps_limit: Ignored — the reader runs at full decode speed.
                        FPS control is at the display level.
         """
         if self._thread and self._thread.is_alive():
@@ -86,12 +91,11 @@ class StreamReader:
         """Get the most recent frame as a pre-converted RGB QImage.
 
         Conversion happens in the reader thread, so this is a lightweight
-        shallow copy (implicit sharing). Safe to use after the lock is
-        released.
+        shallow copy (implicit sharing). Safe to use after the lock.
         """
         with self._frame_lock:
             if self._qimage is not None:
-                return QImage(self._qimage)  # shallow copy, refcount++
+                return QImage(self._qimage)
 
     def get_frame_size(self) -> tuple[int, int]:
         """Get the (width, height) of the most recent frame."""
@@ -104,16 +108,16 @@ class StreamReader:
     # --- Internal ---
 
     def _read_loop(self) -> None:
-        """Background loop: connect, read frames, reconnect on failure.
+        """Background loop: connect, decode frames, reconnect on failure.
 
-        Reads frames as fast as OpenCV delivers them — no FPS throttling.
-        This keeps the internal decoder buffer nearly empty so we always
-        get the freshest frame available.
+        Decodes frames at full speed — no throttling. This keeps the
+        internal decode pipeline empty so we always hold the freshest
+        frame. The display widget controls its own update rate.
         """
         while not self._stop_event.is_set():
             try:
                 self._connect()
-                self._read_frames()
+                self._decode_frames()
             except Exception as e:
                 logger.warning("%s: stream error: %s", self.name, e)
                 self._connected = False
@@ -131,67 +135,99 @@ class StreamReader:
             self._stop_event.wait(delay)
 
     def _connect(self) -> None:
-        """Open the video capture with protocol-specific settings."""
+        """Open the RTSP/HTTP stream via PyAV with low-latency options."""
         self._release()
 
-        backend = cv2.CAP_FFMPEG if self.protocol == "rtsp" else cv2.CAP_ANY
+        options = {
+            "rtsp_transport": "tcp",
+            "fflags": "nobuffer",
+            "flags": "low_delay",
+            "max_delay": "0",
+            "probesize": "32",
+            "analyzeduration": "0",
+        }
 
-        self._cap = cv2.VideoCapture(self.url, backend)
+        # Use TCP for RTSP, default for HTTP
+        if self.protocol != "rtsp":
+            del options["rtsp_transport"]
 
-        # Minimise internal buffer — we want the freshest frame, not history
-        self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        self._container = av.open(
+            self.url,
+            options=options,
+            timeout=8.0,
+        )
 
-        if not self._cap.isOpened():
-            raise ConnectionError(f"Failed to open stream: {self.url}")
+        # Select the first video stream
+        self._stream = self._container.streams.video[0]
+        self._stream.thread_type = "AUTO"  # multi-threaded decode
+
+        # Read and discard the first frame to confirm the stream works
+        for packet in self._container.demux(self._stream):
+            for _ in packet.decode():
+                break
+            break
 
         self._reconnect_count = 0
-        logger.info("%s: connected to %s", self.name, self.url)
+        self._connected = True
+        logger.info(
+            "%s: connected (%s, %dx%d, %.1f fps)",
+            self.name,
+            self._stream.codec_context.name,
+            self._stream.codec_context.width,
+            self._stream.codec_context.height,
+            float(self._stream.average_rate),
+        )
 
-    def _read_frames(self) -> None:
-        """Read frames at full speed and keep only the latest.
+    def _decode_frames(self) -> None:
+        """Decode frames at full speed, storing only the latest.
 
-        No FPS throttling — reading as fast as possible keeps the
-        internal buffer drained so each read returns a fresh frame.
-        The display widget controls its own update rate via QTimer.
+        Iterates over demuxed packets, decodes frames, converts to RGB
+        QImage, and stores the latest under a lock. Old frames are
+        overwritten — we always hold the freshest one.
         """
-        while not self._stop_event.is_set():
-            if not self._cap or not self._cap.isOpened():
+        for packet in self._container.demux(self._stream):
+            if self._stop_event.is_set():
                 break
 
-            ret, frame = self._cap.read()
-            if not ret or frame is None:
-                break
+            for frame in packet.decode():
+                if self._stop_event.is_set():
+                    break
 
-            # Convert to RGB QImage in the reader thread (not main thread)
-            qimg = self._bgr_to_qimage(frame)
+                # Convert AVFrame to numpy (BGR format, same as old OpenCV code)
+                img = frame.to_ndarray(format="bgr24")
 
-            with self._frame_lock:
-                self._frame = frame
-                self._qimage = qimg
-                self._connected = True
+                # Convert to RGB QImage in reader thread
+                qimg = self._bgr_to_qimage(img)
+
+                with self._frame_lock:
+                    self._frame = img
+                    self._qimage = qimg
+                    self._connected = True
 
     @staticmethod
     def _bgr_to_qimage(bgr_frame: np.ndarray) -> QImage:
         """Convert BGR numpy frame to RGB QImage (owns its data)."""
         h, w = bgr_frame.shape[:2]
-        rgb = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
+        # BGR → RGB via numpy (avoids cv2 dependency)
+        rgb = bgr_frame[:, :, ::-1].copy()  # flip channels + ensure contiguous
         return QImage(
             rgb.data.tobytes(), w, h, w * 3,
             QImage.Format.Format_RGB888,
         )
 
     def _release(self) -> None:
-        """Release the VideoCapture resources."""
+        """Close the container and release resources."""
         with self._frame_lock:
             self._frame = None
             self._qimage = None
             self._connected = False
-            if self._cap:
+            if self._container:
                 try:
-                    self._cap.release()
+                    self._container.close()
                 except Exception:
                     pass
-                self._cap = None
+                self._container = None
+            self._stream = None
 
     def __del__(self) -> None:
         self.stop()

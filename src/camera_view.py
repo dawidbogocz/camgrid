@@ -187,7 +187,7 @@ class CameraView(QWidget):
 
             geo = self._frac_to_geom(frac)
 
-            cw = CameraWidget(reader, idx, fps=15, parent=self)
+            cw = CameraWidget(reader, idx, fps=30, parent=self)
             cw.setGeometry(geo)
             cw.show()
             cw.update_size_label()
@@ -249,7 +249,7 @@ class CameraView(QWidget):
 
     def add_camera(self, name: str, url: str, protocol: str = "rtsp") -> None:
         reader = StreamReader(name=name, url=url, protocol=protocol)
-        reader.start(fps_limit=15)
+        reader.start()
         self._readers.append(reader)
 
         # Auto-position new camera in a free spot
@@ -325,7 +325,7 @@ class CameraView(QWidget):
         config = {
             "title": self._window_title,
             "fullscreen": False,
-            "fps": 15,
+            "fps": 30,
             "cameras": cameras_data,
         }
 
