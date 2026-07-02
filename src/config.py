@@ -36,9 +36,9 @@ def find_config() -> Path:
         return Path(env_path)
 
     if getattr(sys, "frozen", False):
-        # Running from PyInstaller bundle
-        bundle_dir = Path(sys._MEIPASS).resolve()
-        config_path = bundle_dir / "config.json"
+        # Running from PyInstaller bundle — look next to the .exe
+        exe_dir = Path(sys.executable).resolve().parent
+        config_path = exe_dir / "config.json"
         if config_path.exists():
             return config_path
 
