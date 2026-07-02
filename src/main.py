@@ -1,16 +1,13 @@
 """
 Camera Grid — Multi-camera RTSP/HTTP viewer with VLC-native rendering.
 
-Usage:
-    python -m src.main
+Camera sources (checked in order):
+  1. ``src/database.py`` — MySQL with hardcoded credentials (compiled into .exe)
+  2. ``config.json`` ``cameras`` list — for development / fallback
 
-All cameras use VLC for hardware-accelerated video playback directly
-into Qt widgets. No frame decoding in Python — smooth as OBS.
-Cameras are freely draggable, resizable, and snap like Windows windows.
-
-Camera sources:
-  - config.json ``cameras`` list (original mode)
-  - config.json ``database`` section → MySQL query (URLs hidden from users)
+If ``src/database.py`` exists and connects successfully, its cameras are
+used and URLs stay out of config files. Otherwise the app falls back
+to the cameras list in ``config.json``.
 """
 
 import logging
@@ -33,11 +30,9 @@ from PySide6.QtWidgets import (
 try:
     from .camera_view import CameraDialog, CameraView
     from .config import ConfigError, find_config, load
-    from .database import fetch_cameras
 except ImportError:
     from camera_view import CameraDialog, CameraView
     from config import ConfigError, find_config, load
-    from database import fetch_cameras
 
 logger = logging.getLogger("camgrid")
 
@@ -67,6 +62,47 @@ def _load_fractions(
             continue
         fractions.append(None)
     return fractions
+
+
+def _load_cameras_from_db() -> Optional[tuple[list[dict], bool]]:
+    """Try to load cameras from database.py.
+
+    Returns:
+        ``(cameras_list, True)`` on success — True = DB mode.
+        ``None`` if ``database.py`` doesn't exist (no DB configured).
+
+    Raises:
+        ConnectionError if DB is reachable but query fails.
+        RuntimeError if the query returns unexpected data.
+    """
+    try:
+        from .database import fetch_cameras as _fetch
+    except ImportError:
+        try:
+            from database import fetch_cameras as _fetch  # type: ignore
+        except ImportError:
+            logger.info("No database.py found — using config cameras")
+            return None
+
+    cameras = _fetch()
+    if not cameras:
+        raise RuntimeError("Database returned no cameras for this hostname")
+    return (cameras, True)
+
+
+def _merge_saved_positions(
+    cameras: list[dict],
+    saved_config: list[dict],
+) -> None:
+    """Merge fractional positions from saved config into DB cameras by name."""
+    saved_map = {
+        c["name"]: c for c in saved_config
+        if isinstance(c, dict) and "name" in c and "frac" in c
+    }
+    for cam in cameras:
+        saved = saved_map.get(cam["name"])
+        if saved:
+            cam["frac"] = saved["frac"]
 
 
 class CameraGridWindow(QMainWindow):
@@ -155,9 +191,6 @@ class CameraGridWindow(QMainWindow):
         )
         return btn
 
-    def show_warning(self, title: str, message: str) -> None:
-        QMessageBox.warning(self, title, message)
-
     def closeEvent(self, event) -> None:
         logger.info("Shutting down — saving layout...")
         if hasattr(self, "_view"):
@@ -190,39 +223,26 @@ def main() -> None:
         print(f"CONFIG ERROR: {e}")
         sys.exit(1)
 
-    db_mode = bool(config.get("database"))
-
-    # Load cameras from DB if configured
-    if db_mode:
-        logger.info("Database source configured — fetching cameras from MySQL...")
-        try:
-            cameras = fetch_cameras(config["database"])
-            if not cameras:
-                print("WARNING: No cameras returned from database for this hostname.")
-                print("Check that the hostname maps to cameras in your DB.")
-                sys.exit(1)
-
-            # Merge saved positions from config by camera name
-            # This preserves the user's layout across reloads
-            saved_cameras = {
-                c["name"]: c for c in config.get("cameras", [])
-                if isinstance(c, dict) and "name" in c and "frac" in c
-            }
-            for cam in cameras:
-                saved = saved_cameras.get(cam["name"])
-                if saved:
-                    cam["frac"] = saved["frac"]
-
-            config["cameras"] = cameras
-            logger.info("Loaded %d cameras from DB", len(cameras))
-        except (ConnectionError, RuntimeError) as e:
-            print(f"DATABASE ERROR: {e}")
-            sys.exit(1)
+    # --- Try loading cameras from database.py (hardcoded credentials) ---
+    db_cameras = _load_cameras_from_db()
+    if db_cameras is not None:
+        cameras, db_mode = db_cameras
+        _merge_saved_positions(cameras, config.get("cameras", []))
+        config["cameras"] = cameras
+        logger.info("Loaded %d cameras from database", len(cameras))
     else:
-        logger.info(
-            "Starting Camera Grid: %d cameras",
-            len(config["cameras"]),
+        db_mode = False
+        logger.info("Using cameras from config.json (%d)", len(config.get("cameras", [])))
+
+    # --- Validate we have cameras from somewhere ---
+    if not config.get("cameras"):
+        print(
+            "ERROR: No cameras found.\n"
+            "Either add a 'cameras' list to config.json, or create\n"
+            "src/database.py with hardcoded credentials.\n"
+            "See src/database.example.py for a template."
         )
+        sys.exit(1)
 
     app = QApplication(sys.argv)
     app.setApplicationName("Camera Grid")

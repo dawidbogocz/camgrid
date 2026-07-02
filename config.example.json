@@ -13,16 +13,6 @@
       "name": "Camera 2",
       "url": "rtsp://192.168.1.101:554/stream1",
       "protocol": "rtsp"
-    },
-    {
-      "name": "Camera 3",
-      "url": "rtsp://192.168.1.102:554/stream1",
-      "protocol": "rtsp"
-    },
-    {
-      "name": "Camera 4",
-      "url": "rtsp://192.168.1.103:554/stream1",
-      "protocol": "rtsp"
     }
   ]
 }

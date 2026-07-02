@@ -323,17 +323,6 @@ class CameraView(QWidget):
             "cameras": cameras_data,
         }
 
-        # Keep the database section if we're in DB mode
-        # so next launch still connects to MySQL for camera URLs
-        if self._db_mode and self._config_path and self._config_path.exists():
-            try:
-                with open(self._config_path, "r") as f_existing:
-                    existing = json.load(f_existing)
-                if "database" in existing:
-                    config["database"] = existing["database"]
-            except Exception:
-                pass
-
         try:
             tmp_path = self._config_path.with_suffix(".json.tmp")
             with open(tmp_path, "w") as f:

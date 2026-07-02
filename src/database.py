@@ -1,32 +1,13 @@
 """
-Database camera source — fetch cameras assigned to this machine from MySQL.
+Database camera source — credentials are hardcoded for security.
 
-The config.json can have a ``database`` section instead of a hardcoded
-``cameras`` list. On startup, the app queries MySQL for cameras assigned
-to the current hostname or IP address. Camera URLs stay in the DB —
-users who open config.json won't see them.
+Camera URLs, connection details, and the SQL query live in this
+source file so they are compiled into the .exe and not visible
+in config files. Edit this file before building the .exe for
+your deployment.
 
-Config format::
-
-    {
-      "database": {
-        "host": "192.168.1.50",
-        "port": 3306,
-        "user": "camgrid",
-        "password": "secret",
-        "database": "camera_system",
-        "query": "SELECT name, url, protocol FROM cameras WHERE hostname = '{hostname}' OR ip_address = '{ip}'"
-      }
-    }
-
-The ``query`` field is optional. If omitted, a sensible default is used:
-``SELECT name, url, protocol FROM cameras WHERE hostname = '{hostname}' OR ip_address = '{ip}'``.
-
-Placeholders:
-    ``{hostname}`` — replaced with ``socket.gethostname()``
-    ``{ip}``       — replaced with the local machine's primary IP
-
-Column order in the query must be: name, url, protocol.
+To use config.json cameras instead (for development/testing),
+delete or rename this file — the app falls back gracefully.
 """
 
 import logging
@@ -35,50 +16,68 @@ from typing import Any
 
 logger = logging.getLogger("camgrid.db")
 
-DEFAULT_QUERY = (
-    "SELECT name, url, protocol FROM cameras "
-    "WHERE hostname = '{hostname}' OR ip_address = '{ip}'"
-)
+
+def _get_db_config() -> dict[str, Any]:
+    """Return MySQL connection parameters.
+
+    ============================================================
+    EDIT THESE VALUES before building the .exe for your network.
+    ============================================================
+    """
+    return {
+        "host": "192.168.1.50",
+        "port": 3306,
+        "user": "kamery_player",
+        "password": "your_password_here",
+        "database": "kamery",
+    }
 
 
-def _get_local_ip() -> str:
-    """Get the primary local IP address by connecting to a dummy address."""
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.settimeout(1)
-        # Doesn't actually connect — just resolves the route
-        s.connect(("10.255.255.255", 1))
-        ip = s.getsockname()[0]
-        s.close()
-        return ip
-    except Exception:
-        return "127.0.0.1"
+def _get_query() -> str:
+    """Return the SQL query to fetch cameras for this machine.
+
+    The ``{hostname}`` placeholder is replaced with the machine's
+    hostname at runtime (``socket.gethostname()``).
+
+    ============================================================
+    EDIT THIS QUERY to match your database schema.
+    ============================================================
+    """
+    return """
+        SELECT
+            kamery.id,
+            kamery.url,
+            kamery.url2,
+            kamery.url3,
+            kamery.name,
+            cam_players.motion_detect_priority,
+            cam_players.motion_detect_obj_size,
+            cam_players.stream_nr,
+            cam_players.display_duaration
+        FROM cam_players
+        LEFT JOIN kamery ON cam_players.camera_id = kamery.id
+        WHERE cam_players.player_ip = %s
+        ORDER BY cam_players.motion_detect_priority DESC
+    """
 
 
-def fetch_cameras(db_config: dict[str, Any]) -> list[dict[str, str]]:
+def fetch_cameras() -> list[dict[str, str]]:
     """Connect to MySQL and fetch cameras assigned to this machine.
-
-    Args:
-        db_config: Database connection parameters from config.json.
-            Required keys: host, user, password, database.
-            Optional keys: port (default 3306), query (default *DEFAULT_QUERY*).
 
     Returns:
         List of camera dicts ``{"name", "url", "protocol"}``.
 
     Raises:
         ConnectionError if the DB is unreachable or auth fails.
-        RuntimeError if the query returns unexpected columns.
+        RuntimeError if the query returns unexpected data.
     """
     hostname = socket.gethostname()
-    ip = _get_local_ip()
+    db_config = _get_db_config()
+    query = _get_query()
 
-    query_template = db_config.get("query", DEFAULT_QUERY)
-    query = query_template.format(hostname=hostname, ip=ip)
-
-    logger.info(
-        "Fetching cameras from DB for hostname=%s ip=%s", hostname, ip
-    )
+    logger.info("Fetching cameras from DB for hostname=%s", hostname)
+    logger.debug("Connecting to %s:%s/%s",
+                 db_config["host"], db_config["port"], db_config["database"])
 
     try:
         import mysql.connector
@@ -91,7 +90,7 @@ def fetch_cameras(db_config: dict[str, Any]) -> list[dict[str, str]]:
     try:
         conn = mysql.connector.connect(
             host=db_config["host"],
-            port=db_config.get("port", 3306),
+            port=db_config["port"],
             user=db_config["user"],
             password=db_config["password"],
             database=db_config["database"],
@@ -101,8 +100,8 @@ def fetch_cameras(db_config: dict[str, Any]) -> list[dict[str, str]]:
         raise ConnectionError(f"MySQL connection failed: {e}")
 
     try:
-        cursor = conn.cursor()
-        cursor.execute(query)
+        cursor = conn.cursor(prepared=True)
+        cursor.execute(query, (hostname,))
         rows = cursor.fetchall()
         cursor.close()
     except mysql.connector.Error as e:
@@ -111,14 +110,41 @@ def fetch_cameras(db_config: dict[str, Any]) -> list[dict[str, str]]:
 
     conn.close()
 
+    # Column index mapping (from the SELECT above)
+    # 0: kamery.id, 1: url, 2: url2, 3: url3, 4: name,
+    # 5: motion_detect_priority, 6: motion_detect_obj_size,
+    # 7: stream_nr, 8: display_duaration
     cameras: list[dict[str, str]] = []
     for row in rows:
-        if len(row) < 3:
+        if len(row) < 9:
             logger.warning("Skipping row with unexpected columns: %s", row)
             continue
-        name, url, protocol = str(row[0]), str(row[1]), str(row[2])
-        if protocol not in ("rtsp", "http", "https"):
+
+        cam_id = row[0]
+        url = row[1] or ""
+        url2 = row[2] or ""
+        url3 = row[3] or ""
+        name = str(row[4] or f"Camera {cam_id}")
+        stream_nr = row[7]
+
+        # Pick the correct URL based on stream_nr
+        if stream_nr == 2 and url2:
+            url = url2
+        elif stream_nr == 3 and url3:
+            url = url3
+
+        if not url:
+            logger.warning("Camera %s has no URL for stream_nr=%s, skipping", name, stream_nr)
+            continue
+
+        # Determine protocol from URL
+        if url.startswith("https://") or url.startswith("https:"):
+            protocol = "https"
+        elif url.startswith("http://") or url.startswith("http:"):
+            protocol = "http"
+        else:
             protocol = "rtsp"
+
         cameras.append({"name": name, "url": url, "protocol": protocol})
 
     logger.info("Loaded %d cameras from DB", len(cameras))

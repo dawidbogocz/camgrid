@@ -64,39 +64,21 @@ def validate(data: dict[str, Any]) -> None:
             raise ConfigError("'layout' must be in the format 'rows x cols', e.g. '3x3'")
 
     cameras = data.get("cameras", [])
-    db_section = data.get("database")
-    has_cameras = isinstance(cameras, list) and len(cameras) > 0
-    has_db = isinstance(db_section, dict)
+    if not isinstance(cameras, list):
+        raise ConfigError("'cameras' must be a list")
 
-    if not has_cameras and not has_db:
-        raise ConfigError(
-            "Config must contain either a 'cameras' list or a 'database' section"
-        )
-
-    # Validate database config if present
-    if has_db:
-        for key in ("host", "user", "password", "database"):
-            if key not in db_section or not isinstance(db_section[key], str) or not db_section[key].strip():
-                raise ConfigError(f"'database.{key}' must be a non-empty string")
-        port = db_section.get("port", 3306)
-        if not isinstance(port, int) or port < 1 or port > 65535:
-            raise ConfigError("'database.port' must be an integer between 1 and 65535")
-        query = db_section.get("query")
-        if query is not None and (not isinstance(query, str) or not query.strip()):
-            raise ConfigError("'database.query' must be a non-empty string if provided")
-
-    # Validate camera list if present
-    if has_cameras:
-        for i, cam in enumerate(cameras):
-            if not isinstance(cam, dict):
-                raise ConfigError(f"Camera at index {i} must be an object")
-            if "name" not in cam or not isinstance(cam["name"], str) or not cam["name"].strip():
-                raise ConfigError(f"Camera at index {i} must have a non-empty 'name'")
-            if "url" not in cam or not isinstance(cam["url"], str) or not cam["url"].strip():
-                raise ConfigError(f"Camera at index {i} must have a non-empty 'url'")
-            protocol = cam.get("protocol", "rtsp")
-            if protocol not in ("rtsp", "http", "https"):
-                raise ConfigError(f"Camera at index {i}: 'protocol' must be 'rtsp', 'http', or 'https'")
+    # Camera list is optional — cameras can also come from database.py
+    # If present, validate each entry
+    for i, cam in enumerate(cameras):
+        if not isinstance(cam, dict):
+            raise ConfigError(f"Camera at index {i} must be an object")
+        if "name" not in cam or not isinstance(cam["name"], str) or not cam["name"].strip():
+            raise ConfigError(f"Camera at index {i} must have a non-empty 'name'")
+        if "url" not in cam or not isinstance(cam["url"], str) or not cam["url"].strip():
+            raise ConfigError(f"Camera at index {i} must have a non-empty 'url'")
+        protocol = cam.get("protocol", "rtsp")
+        if protocol not in ("rtsp", "http", "https"):
+            raise ConfigError(f"Camera at index {i}: 'protocol' must be 'rtsp', 'http', or 'https'")
 
     fps = data.get("fps", 30)
     if not isinstance(fps, int) or fps < 1 or fps > 60:

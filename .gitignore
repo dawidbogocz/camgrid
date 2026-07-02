@@ -19,5 +19,8 @@ Thumbs.db
 # Config with real credentials (keep example only)
 config.json
 
+# Database credentials compiled into .exe (real creds never in git)
+src/database.py
+
 # PyInstaller output
 *.exe
