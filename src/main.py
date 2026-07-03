@@ -10,32 +10,27 @@ used and URLs stay out of config files. Otherwise the app falls back
 to the cameras list in ``config.json``.
 """
 
-import json
 import logging
 import sys
 from pathlib import Path
 from typing import Optional, Tuple
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication,
-    QComboBox,
-    QDialog,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 try:
-    from .camera_view import CameraDialog, CameraView
+    from .camera_view import CameraView
     from .config import ConfigError, find_config, load
 except ImportError:
-    from camera_view import CameraDialog, CameraView
+    from camera_view import CameraView
     from config import ConfigError, find_config, load
 
 logger = logging.getLogger("camgrid")
@@ -144,37 +139,23 @@ class CameraGridWindow(QMainWindow):
         title_label = QLabel(f"{self._config.get('title', 'Camera Grid')}")
         title_label.setStyleSheet("color: #ddd; font-size: 15px; font-weight: 700;")
         bar_layout.addWidget(title_label)
-        bar_layout.addStretch()
+        bar_layout.addSpacing(12)
 
-        db_indicator = QLabel()
-        if self._db_mode:
-            db_indicator.setText(" DB")
-            db_indicator.setStyleSheet(
-                "color: #2ecc71; font-size: 11px; font-weight: 600; "
-                "background: #1a3a1a; border: 1px solid #2ecc71; "
-                "border-radius: 3px; padding: 2px 6px;"
+        # Camera toggle buttons — one per camera, click to show/hide
+        self._cam_toggles: list[QPushButton] = []
+        bar_layout.addWidget(QLabel("Cameras:"))
+        for i, cam in enumerate(self._config.get("cameras", [])):
+            name = cam.get("name", f"Camera {i}")
+            btn = QPushButton(name[:12])  # truncate long names
+            btn.setFixedHeight(26)
+            btn.setStyleSheet(
+                "QPushButton { background: #2ecc71; color: #fff; border: none; "
+                "border-radius: 4px; padding: 2px 10px; font-size: 11px; font-weight: bold; }"
+                "QPushButton:hover { background: #27ae60; }"
             )
-        else:
-            db_indicator.setText(" Local")
-            db_indicator.setStyleSheet(
-                "color: #888; font-size: 11px; font-weight: 600; "
-                "background: #1a1a2a; border: 1px solid #444; "
-                "border-radius: 3px; padding: 2px 6px;"
-            )
-        bar_layout.addWidget(db_indicator)
-
-        # Camera selector dropdown
-        self._cam_selector = QComboBox()
-        self._cam_selector.setMinimumWidth(180)
-        self._cam_selector.setStyleSheet(
-            "QComboBox { background: #2a2a4a; color: #ddd; border: none; "
-            "border-radius: 4px; padding: 4px 8px; font-size: 12px; }"
-            "QComboBox::drop-down { border: none; }"
-            "QComboBox QAbstractItemView { background: #1a1a2e; color: #ddd; "
-            "selection-background-color: #2ecc71; }"
-        )
-        self._cam_selector.currentIndexChanged.connect(self._on_camera_selected)
-        bar_layout.addWidget(self._cam_selector)
+            btn.clicked.connect(lambda checked, idx=i: self._toggle_camera(idx))
+            bar_layout.addWidget(btn)
+            self._cam_toggles.append(btn)
 
         bar_layout.addStretch()
 
@@ -198,33 +179,34 @@ class CameraGridWindow(QMainWindow):
         layout.addWidget(self._view, stretch=1)
 
         self.setCentralWidget(central)
-        self._populate_cam_selector()
+        self._update_cam_toggles()
 
-    def _populate_cam_selector(self) -> None:
-        """Fill the camera dropdown with camera names and power state."""
-        self._cam_selector.blockSignals(True)
-        self._cam_selector.clear()
-        power_states = self._view.get_power_states() if hasattr(self, "_view") else []
-        for i, cam in enumerate(self._config.get("cameras", [])):
-            name = cam.get("name", f"Camera {i}")
-            power = power_states[i] if i < len(power_states) else True
-            label = f"  {name}  " if power else f"  {name} (hidden)  "
-            self._cam_selector.addItem(label, i)
-        self._cam_selector.blockSignals(False)
-
-    def _on_camera_selected(self, index: int) -> None:
-        """Raise the selected camera to front. Turn it on if off."""
-        if index < 0:
+    def _toggle_camera(self, index: int) -> None:
+        """Toggle a camera's visibility and update its button style."""
+        if not hasattr(self, "_view"):
             return
-        cam_index = self._cam_selector.currentData()
-        if cam_index is not None and hasattr(self, "_view"):
-            self._view.raise_camera_by_index(cam_index)
-            # Turn on if powered off
-            power_states = self._view.get_power_states()
-            if cam_index < len(power_states) and not power_states[cam_index]:
-                widgets = self._view._cam_widgets
-                if cam_index < len(widgets):
-                    widgets[cam_index]._toggle_visible()
+        widgets = self._view._cam_widgets
+        if index < len(widgets):
+            widgets[index]._toggle_visible()
+
+    def _update_cam_toggles(self) -> None:
+        """Update toggle button styles to match current visibility."""
+        if not hasattr(self, "_view"):
+            return
+        power_states = self._view.get_power_states()
+        for i, btn in enumerate(self._cam_toggles):
+            if i < len(power_states) and power_states[i]:
+                btn.setStyleSheet(
+                    "QPushButton { background: #2ecc71; color: #fff; border: none; "
+                    "border-radius: 4px; padding: 2px 10px; font-size: 11px; font-weight: bold; }"
+                    "QPushButton:hover { background: #27ae60; }"
+                )
+            elif i < len(power_states):
+                btn.setStyleSheet(
+                    "QPushButton { background: #555; color: #888; border: none; "
+                    "border-radius: 4px; padding: 2px 10px; font-size: 11px; font-weight: bold; }"
+                    "QPushButton:hover { background: #666; }"
+                )
 
     def _make_btn(self, text: str, bg: str, hover: str) -> QPushButton:
         btn = QPushButton(text)

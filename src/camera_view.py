@@ -300,12 +300,12 @@ class CameraView(QWidget):
             self._cam_widgets[index].raise_()
 
     def _on_camera_power_toggled(self) -> None:
-        """Called when any camera toggles power — forward to main window."""
+        """Called when any camera toggles visibility — forward to main window."""
         parent = self.parent()
-        while parent and not hasattr(parent, "_populate_cam_selector"):
+        while parent and not hasattr(parent, "_update_cam_toggles"):
             parent = parent.parent()
         if parent:
-            parent._populate_cam_selector()
+            parent._update_cam_toggles()
 
     def get_power_states(self) -> list[bool]:
         """Return power-on state for all cameras (for dropdown labels)."""
