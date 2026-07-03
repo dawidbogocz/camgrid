@@ -68,12 +68,17 @@ def validate(data: dict[str, Any]) -> None:
         raise ConfigError("'cameras' must be a list")
 
     # Camera list is optional — cameras can also come from database.py
-    # If present, validate each entry
+    # If present, validate each entry.
+    # Camera entries with only name + frac are position-only records
+    # from DB mode — they don't need a URL.
     for i, cam in enumerate(cameras):
         if not isinstance(cam, dict):
             raise ConfigError(f"Camera at index {i} must be an object")
         if "name" not in cam or not isinstance(cam["name"], str) or not cam["name"].strip():
             raise ConfigError(f"Camera at index {i} must have a non-empty 'name'")
+        # Skip URL check for position-only entries (saved from DB mode)
+        if "frac" in cam:
+            continue
         if "url" not in cam or not isinstance(cam["url"], str) or not cam["url"].strip():
             raise ConfigError(f"Camera at index {i} must have a non-empty 'url'")
         protocol = cam.get("protocol", "rtsp")

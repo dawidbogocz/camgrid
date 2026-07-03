@@ -323,6 +323,18 @@ class CameraView(QWidget):
             "cameras": cameras_data,
         }
 
+        # Preserve existing config values (like fullscreen, fps, etc.)
+        # instead of overwriting them with hardcoded defaults
+        if self._config_path and self._config_path.exists():
+            try:
+                with open(self._config_path, "r") as f_existing:
+                    existing = json.load(f_existing)
+                for key in ("title", "fullscreen", "fps", "layout"):
+                    if key in existing:
+                        config[key] = existing[key]
+            except Exception:
+                pass
+
         try:
             tmp_path = self._config_path.with_suffix(".json.tmp")
             with open(tmp_path, "w") as f:
