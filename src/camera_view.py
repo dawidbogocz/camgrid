@@ -195,10 +195,21 @@ class CameraView(QWidget):
             self._cam_widgets.append(cw)
 
     def _auto_arrange(self) -> None:
-        """Position cameras without a saved geometry in a grid."""
+        """Position cameras without a saved geometry in a grid,
+        avoiding overlap with cameras that already have positions."""
         pw = max(self.width(), 800)
         ph = max(self.height(), 600)
         margin = 20
+
+        # Collect cells already occupied by cameras with saved positions
+        occupied_cells: set[tuple[int, int]] = set()
+        for idx, frac in enumerate(self._fractions):
+            if frac is not None:
+                fx, fy, fw, fh = frac
+                # Mark the center-ish cell as occupied
+                cell_col = int(fx * pw / 200)
+                cell_row = int(fy * ph / 200)
+                occupied_cells.add((cell_row, cell_col))
 
         unset_indices = [i for i in range(len(self._fractions))
                          if self._fractions[i] is None]
@@ -206,17 +217,48 @@ class CameraView(QWidget):
         if count == 0:
             return
 
-        cols = max(1, int((pw / ph) * (count ** 0.5)))
+        cols = max(2, int((pw / ph) * (count ** 0.5)))
         cols = min(cols, count)
         rows = (count + cols - 1) // cols
         cell_w = (pw - margin * 2) // cols
         cell_h = (ph - margin * 2) // rows
 
+        placed = 0
         for idx_in_list, orig_idx in enumerate(unset_indices):
-            r = idx_in_list // cols
-            c = idx_in_list % cols
-            rect = QRect(margin + c * cell_w, margin + r * cell_h, cell_w, cell_h)
+            # Find first free cell that doesn't overlap existing cameras
+            found = False
+            for attempt in range(100):  # safety limit
+                r = placed // cols
+                c = placed % cols
+                # Check if this cell overlaps any occupied cell
+                cell_key = (r, c)
+                if cell_key in occupied_cells:
+                    placed += 1
+                    continue
+                rect = QRect(margin + c * cell_w, margin + r * cell_h, cell_w, cell_h)
+                # Check pixel-level overlap with existing cameras
+                overlaps = False
+                for other_idx, other_frac in enumerate(self._fractions):
+                    if other_frac is not None and other_idx != orig_idx:
+                        ox, oy, ow, oh = other_frac
+                        o_rect = QRect(int(ox * pw), int(oy * ph),
+                                       int(ow * pw), int(oh * ph))
+                        if rect.intersects(o_rect):
+                            overlaps = True
+                            placed += 1
+                            break
+                if not overlaps:
+                    found = True
+                    break
+
+            if not found:
+                # Fallback: just place anywhere
+                r = idx_in_list // cols
+                c = idx_in_list % cols
+                rect = QRect(margin + c * cell_w, margin + r * cell_h, cell_w, cell_h)
+
             self._fractions[orig_idx] = self._geom_to_frac(rect, pw, ph)
+            placed += 1
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
