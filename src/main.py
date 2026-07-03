@@ -10,19 +10,23 @@ used and URLs stay out of config files. Otherwise the app falls back
 to the cameras list in ``config.json``.
 """
 
+import json
 import logging
 import sys
 from pathlib import Path
 from typing import Optional, Tuple
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QDialog,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -159,6 +163,19 @@ class CameraGridWindow(QMainWindow):
             )
         bar_layout.addWidget(db_indicator)
 
+        # Camera selector dropdown
+        self._cam_selector = QComboBox()
+        self._cam_selector.setMinimumWidth(180)
+        self._cam_selector.setStyleSheet(
+            "QComboBox { background: #2a2a4a; color: #ddd; border: none; "
+            "border-radius: 4px; padding: 4px 8px; font-size: 12px; }"
+            "QComboBox::drop-down { border: none; }"
+            "QComboBox QAbstractItemView { background: #1a1a2e; color: #ddd; "
+            "selection-background-color: #2ecc71; }"
+        )
+        self._cam_selector.currentIndexChanged.connect(self._on_camera_selected)
+        bar_layout.addWidget(self._cam_selector)
+
         bar_layout.addStretch()
 
         self._status_label = QLabel(
@@ -181,6 +198,24 @@ class CameraGridWindow(QMainWindow):
         layout.addWidget(self._view, stretch=1)
 
         self.setCentralWidget(central)
+        self._populate_cam_selector()
+
+    def _populate_cam_selector(self) -> None:
+        """Fill the camera dropdown with camera names."""
+        self._cam_selector.blockSignals(True)
+        self._cam_selector.clear()
+        for i, cam in enumerate(self._config.get("cameras", [])):
+            name = cam.get("name", f"Camera {i}")
+            self._cam_selector.addItem(f"  {name}  ", i)
+        self._cam_selector.blockSignals(False)
+
+    def _on_camera_selected(self, index: int) -> None:
+        """Raise the selected camera to front."""
+        if index < 0:
+            return
+        cam_index = self._cam_selector.currentData()
+        if cam_index is not None and hasattr(self, "_view"):
+            self._view.raise_camera_by_index(cam_index)
 
     def _make_btn(self, text: str, bg: str, hover: str) -> QPushButton:
         btn = QPushButton(text)

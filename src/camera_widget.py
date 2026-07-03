@@ -492,6 +492,8 @@ class CameraWidget(QWidget):
         super().mouseMoveEvent(event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        # Bring this camera to front on any click
+        self.raise_()
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_start = event.globalPosition().toPoint()
             self._drag_rect = self.geometry()

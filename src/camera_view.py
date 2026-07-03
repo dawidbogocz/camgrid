@@ -252,10 +252,17 @@ class CameraView(QWidget):
                     break
 
             if not found:
-                # Fallback: just place anywhere
-                r = idx_in_list // cols
-                c = idx_in_list % cols
-                rect = QRect(margin + c * cell_w, margin + r * cell_h, cell_w, cell_h)
+                # Stack with cascade offset — place below/right of last stack
+                cascade_count = sum(1 for f in self._fractions if f is not None and
+                                    f[0] < 0.05 and f[1] < 0.05)  # count stacked cameras
+                offset_x = 30 * (cascade_count % 8)
+                offset_y = 30 * (cascade_count % 8)
+                rect = QRect(
+                    max(0, margin + offset_x),
+                    max(0, margin + offset_y),
+                    min(cell_w, pw // 2),
+                    min(cell_h, ph // 2),
+                )
 
             self._fractions[orig_idx] = self._geom_to_frac(rect, pw, ph)
             placed += 1
@@ -286,6 +293,11 @@ class CameraView(QWidget):
         """Called by a CameraWidget after a drag/resize completes."""
         self._update_fractions_from_children()
         self._schedule_save()
+
+    def raise_camera_by_index(self, index: int) -> None:
+        """Bring a specific camera to the front (z-order)."""
+        if 0 <= index < len(self._cam_widgets):
+            self._cam_widgets[index].raise_()
 
     def add_camera(self, name: str, url: str, protocol: str = "rtsp") -> None:
         self._cameras_config.append({"name": name, "url": url, "protocol": protocol})
