@@ -170,13 +170,14 @@ class CameraWidget(QWidget):
         """Initialize VLC instance and player for this camera."""
         vlc_args = [
             "--no-xlib",  # prevent X11 threading issues on Linux
-            "--network-caching=2000",  # 2s network cache for HEVC stability
+            "--network-caching=5000",  # 5s cache for HEVC high-bitrate streams
             "--rtsp-tcp",  # TCP transport for RTSP
-            "--live-caching=300",  # 300ms live cache (0 starves the decoder)
+            "--live-caching=500",  # live cache (buffer the stream properly)
             "--clock-synchro=0",  # no clock syncing
             "--avcodec-hw=disable",  # force software decoding (HEVC on old GPUs)
+            "--avcodec-threads=4",  # multi-threaded HEVC software decoding
             "--no-drop-late-frames",  # don't drop frames when decoder is slow
-            "--rtsp-frame-buffer-size=300000",  # bigger RTSP buffer (default 250k too small)
+            "--rtsp-frame-buffer-size=2000000",  # 2MB RTSP buffer (default way too small for HEVC)
         ]
         self._vlc_instance = vlc.Instance(*vlc_args)
         self._vlc_player = self._vlc_instance.media_player_new()
