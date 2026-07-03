@@ -158,7 +158,7 @@ class CameraWidget(QWidget):
             "border-radius: 3px; font-size: 9px; font-weight: bold; }"
             "QPushButton:hover { background: #27ae60; }"
         )
-        self._power_btn.clicked.connect(self._toggle_power)
+        self._power_btn.clicked.connect(self._toggle_visible)
         title_bar.addWidget(self._power_btn)
 
         layout.addLayout(title_bar)
@@ -166,16 +166,6 @@ class CameraWidget(QWidget):
         # VLC video surface — fills the rest of the widget
         self._vlc_surface = VlcSurface()
         layout.addWidget(self._vlc_surface, stretch=1)
-
-        # Off placeholder (hidden by default)
-        self._off_label = QLabel("OFF")
-        self._off_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._off_label.setStyleSheet(
-            "color: #555; font-size: 24px; font-weight: bold; "
-            "background-color: #0d0d1a; border-radius: 4px;"
-        )
-        self._off_label.hide()
-        layout.addWidget(self._off_label, stretch=1)
 
         # --- VLC setup ---
         self._vlc_instance: Optional[vlc.Instance] = None
@@ -227,36 +217,26 @@ class CameraWidget(QWidget):
 
         logger.info("%s: VLC started for %s", self._name, self._url)
 
-    def _toggle_power(self) -> None:
-        """Toggle this camera on/off."""
+    def _toggle_visible(self) -> None:
+        """Toggle this camera's visibility in the grid."""
         self._powered_on = not self._powered_on
         if self._powered_on:
-            self._off_label.hide()
-            self._vlc_surface.show()
             self._vlc_player.play()
+            self.show()
             self._power_btn.setText("ON")
             self._power_btn.setStyleSheet(
                 "QPushButton { background: #2ecc71; color: #fff; border: none; "
                 "border-radius: 3px; font-size: 9px; font-weight: bold; }"
                 "QPushButton:hover { background: #27ae60; }"
             )
-            self.setStyleSheet(
-                "CameraWidget { background-color: #1a1a2e; "
-                "border: 1px solid #2ecc71; border-radius: 6px; }"
-            )
         else:
             self._vlc_player.stop()
-            self._vlc_surface.hide()
-            self._off_label.show()
+            self.hide()
             self._power_btn.setText("OFF")
             self._power_btn.setStyleSheet(
                 "QPushButton { background: #555; color: #888; border: none; "
                 "border-radius: 3px; font-size: 9px; font-weight: bold; }"
                 "QPushButton:hover { background: #666; }"
-            )
-            self.setStyleSheet(
-                "CameraWidget { background-color: #0d0d1a; "
-                "border: 1px solid #555; border-radius: 6px; }"
             )
         # Notify parent so dropdown gets updated
         parent = self.parent()

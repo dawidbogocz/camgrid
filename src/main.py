@@ -208,7 +208,7 @@ class CameraGridWindow(QMainWindow):
         for i, cam in enumerate(self._config.get("cameras", [])):
             name = cam.get("name", f"Camera {i}")
             power = power_states[i] if i < len(power_states) else True
-            label = f"  {name}  " if power else f"  {name} (OFF)  "
+            label = f"  {name}  " if power else f"  {name} (hidden)  "
             self._cam_selector.addItem(label, i)
         self._cam_selector.blockSignals(False)
 
@@ -224,7 +224,7 @@ class CameraGridWindow(QMainWindow):
             if cam_index < len(power_states) and not power_states[cam_index]:
                 widgets = self._view._cam_widgets
                 if cam_index < len(widgets):
-                    widgets[cam_index]._toggle_power()
+                    widgets[cam_index]._toggle_visible()
 
     def _make_btn(self, text: str, bg: str, hover: str) -> QPushButton:
         btn = QPushButton(text)
