@@ -201,21 +201,30 @@ class CameraGridWindow(QMainWindow):
         self._populate_cam_selector()
 
     def _populate_cam_selector(self) -> None:
-        """Fill the camera dropdown with camera names."""
+        """Fill the camera dropdown with camera names and power state."""
         self._cam_selector.blockSignals(True)
         self._cam_selector.clear()
+        power_states = self._view.get_power_states() if hasattr(self, "_view") else []
         for i, cam in enumerate(self._config.get("cameras", [])):
             name = cam.get("name", f"Camera {i}")
-            self._cam_selector.addItem(f"  {name}  ", i)
+            power = power_states[i] if i < len(power_states) else True
+            label = f"  {name}  " if power else f"  {name} (OFF)  "
+            self._cam_selector.addItem(label, i)
         self._cam_selector.blockSignals(False)
 
     def _on_camera_selected(self, index: int) -> None:
-        """Raise the selected camera to front."""
+        """Raise the selected camera to front. Turn it on if off."""
         if index < 0:
             return
         cam_index = self._cam_selector.currentData()
         if cam_index is not None and hasattr(self, "_view"):
             self._view.raise_camera_by_index(cam_index)
+            # Turn on if powered off
+            power_states = self._view.get_power_states()
+            if cam_index < len(power_states) and not power_states[cam_index]:
+                widgets = self._view._cam_widgets
+                if cam_index < len(widgets):
+                    widgets[cam_index]._toggle_power()
 
     def _make_btn(self, text: str, bg: str, hover: str) -> QPushButton:
         btn = QPushButton(text)

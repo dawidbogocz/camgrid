@@ -299,6 +299,18 @@ class CameraView(QWidget):
         if 0 <= index < len(self._cam_widgets):
             self._cam_widgets[index].raise_()
 
+    def _on_camera_power_toggled(self) -> None:
+        """Called when any camera toggles power — forward to main window."""
+        parent = self.parent()
+        while parent and not hasattr(parent, "_populate_cam_selector"):
+            parent = parent.parent()
+        if parent:
+            parent._populate_cam_selector()
+
+    def get_power_states(self) -> list[bool]:
+        """Return power-on state for all cameras (for dropdown labels)."""
+        return [cw._powered_on for cw in self._cam_widgets]
+
     def add_camera(self, name: str, url: str, protocol: str = "rtsp") -> None:
         self._cameras_config.append({"name": name, "url": url, "protocol": protocol})
 

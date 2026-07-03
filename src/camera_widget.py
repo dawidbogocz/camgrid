@@ -40,7 +40,7 @@ if sys.platform == "win32":
 
 import vlc
 
-from PySide6.QtCore import Qt, QRect
+from PySide6.QtCore import Qt, QRect, QEvent
 from PySide6.QtGui import QMouseEvent, QResizeEvent
 from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
 
@@ -120,6 +120,7 @@ class CameraWidget(QWidget):
         self._name = name
         self._url = url
         self.index = index
+        self._powered_on = True
 
         # Visual styling
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
@@ -136,8 +137,9 @@ class CameraWidget(QWidget):
         layout.setContentsMargins(2, 2, 2, 2)
         layout.setSpacing(0)
 
-        # Title bar (drag handle)
-        title_bar = QVBoxLayout()
+        # Title bar (drag handle) — name + power toggle
+        from PySide6.QtWidgets import QHBoxLayout, QPushButton
+        title_bar = QHBoxLayout()
         title_bar.setContentsMargins(4, 4, 4, 2)
         title_bar.setSpacing(4)
 
@@ -147,13 +149,33 @@ class CameraWidget(QWidget):
             "border-radius: 4px; font-size: 12px; font-weight: 700;"
         )
         self._name_label.setCursor(Qt.CursorShape.SizeAllCursor)
-        title_bar.addWidget(self._name_label)
+        title_bar.addWidget(self._name_label, stretch=1)
+
+        self._power_btn = QPushButton("ON")
+        self._power_btn.setFixedSize(28, 22)
+        self._power_btn.setStyleSheet(
+            "QPushButton { background: #2ecc71; color: #fff; border: none; "
+            "border-radius: 3px; font-size: 9px; font-weight: bold; }"
+            "QPushButton:hover { background: #27ae60; }"
+        )
+        self._power_btn.clicked.connect(self._toggle_power)
+        title_bar.addWidget(self._power_btn)
 
         layout.addLayout(title_bar)
 
         # VLC video surface — fills the rest of the widget
         self._vlc_surface = VlcSurface()
         layout.addWidget(self._vlc_surface, stretch=1)
+
+        # Off placeholder (hidden by default)
+        self._off_label = QLabel("OFF")
+        self._off_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._off_label.setStyleSheet(
+            "color: #555; font-size: 24px; font-weight: bold; "
+            "background-color: #0d0d1a; border-radius: 4px;"
+        )
+        self._off_label.hide()
+        layout.addWidget(self._off_label, stretch=1)
 
         # --- VLC setup ---
         self._vlc_instance: Optional[vlc.Instance] = None
@@ -205,9 +227,47 @@ class CameraWidget(QWidget):
 
         logger.info("%s: VLC started for %s", self._name, self._url)
 
-    # ------------------------------------------------------------------
-    # Public helpers
-    # ------------------------------------------------------------------
+    def _toggle_power(self) -> None:
+        """Toggle this camera on/off."""
+        self._powered_on = not self._powered_on
+        if self._powered_on:
+            self._off_label.hide()
+            self._vlc_surface.show()
+            self._vlc_player.play()
+            self._power_btn.setText("ON")
+            self._power_btn.setStyleSheet(
+                "QPushButton { background: #2ecc71; color: #fff; border: none; "
+                "border-radius: 3px; font-size: 9px; font-weight: bold; }"
+                "QPushButton:hover { background: #27ae60; }"
+            )
+            self.setStyleSheet(
+                "CameraWidget { background-color: #1a1a2e; "
+                "border: 1px solid #2ecc71; border-radius: 6px; }"
+            )
+        else:
+            self._vlc_player.stop()
+            self._vlc_surface.hide()
+            self._off_label.show()
+            self._power_btn.setText("OFF")
+            self._power_btn.setStyleSheet(
+                "QPushButton { background: #555; color: #888; border: none; "
+                "border-radius: 3px; font-size: 9px; font-weight: bold; }"
+                "QPushButton:hover { background: #666; }"
+            )
+            self.setStyleSheet(
+                "CameraWidget { background-color: #0d0d1a; "
+                "border: 1px solid #555; border-radius: 6px; }"
+            )
+        # Notify parent so dropdown gets updated
+        parent = self.parent()
+        if parent and hasattr(parent, "_on_camera_power_toggled"):
+            parent._on_camera_power_toggled()
+
+    def event(self, event):
+        """Intercept ALL mouse button presses to raise z-order."""
+        if event.type() == QEvent.Type.MouseButtonPress:
+            self.raise_()
+        return super().event(event)
 
     def stop(self) -> None:
         """Stop VLC playback and release resources (with 2-second timeout)."""
@@ -492,8 +552,6 @@ class CameraWidget(QWidget):
         super().mouseMoveEvent(event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        # Bring this camera to front on any click
-        self.raise_()
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_start = event.globalPosition().toPoint()
             self._drag_rect = self.geometry()
