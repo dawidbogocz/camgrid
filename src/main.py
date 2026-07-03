@@ -250,14 +250,19 @@ def main() -> None:
         sys.exit(1)
 
     # --- Try loading cameras from database.py (hardcoded credentials) ---
-    db_cameras = _load_cameras_from_db()
-    if db_cameras is not None:
-        cameras, db_mode = db_cameras
-        _merge_saved_positions(cameras, config.get("cameras", []))
-        config["cameras"] = cameras
-        logger.info("Loaded %d cameras from database", len(cameras))
-    else:
+    db_mode = False
+    try:
+        db_cameras = _load_cameras_from_db()
+        if db_cameras is not None:
+            cameras, db_mode = db_cameras
+            _merge_saved_positions(cameras, config.get("cameras", []))
+            config["cameras"] = cameras
+            logger.info("Loaded %d cameras from database", len(cameras))
+    except Exception as e:
+        logger.warning("Database load failed: %s — falling back to config cameras", e)
         db_mode = False
+
+    if not db_mode:
         logger.info("Using cameras from config.json (%d)", len(config.get("cameras", [])))
 
     # --- Validate we have cameras from somewhere ---
