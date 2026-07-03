@@ -241,10 +241,6 @@ def main() -> None:
 
     try:
         config = load()
-    except FileNotFoundError as e:
-        print(f"ERROR: {e}")
-        print("Copy config.example.json to config.json and edit it with your camera details.")
-        sys.exit(1)
     except ConfigError as e:
         print(f"CONFIG ERROR: {e}")
         sys.exit(1)
