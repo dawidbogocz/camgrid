@@ -14,7 +14,7 @@ import logging
 import socket
 from typing import Any
 
-import mysql.connector
+import pymysql
 
 logger = logging.getLogger("camgrid.db")
 
@@ -72,7 +72,7 @@ def fetch_cameras() -> list[dict[str, str]]:
     logger.info("Fetching cameras from DB for hostname=%s", hostname)
 
     try:
-        conn = mysql.connector.connect(
+        conn = pymysql.connect(
             host=db_config["host"],
             port=db_config["port"],
             user=db_config["user"],
@@ -80,15 +80,15 @@ def fetch_cameras() -> list[dict[str, str]]:
             database=db_config["database"],
             connect_timeout=5,
         )
-    except mysql.connector.Error as e:
+    except pymysql.Error as e:
         raise ConnectionError(f"MySQL connection failed: {e}")
 
     try:
-        cursor = conn.cursor(prepared=True)
+        cursor = conn.cursor()
         cursor.execute(query, (hostname,))
         rows = cursor.fetchall()
         cursor.close()
-    except mysql.connector.Error as e:
+    except pymysql.Error as e:
         conn.close()
         raise RuntimeError(f"MySQL query failed: {e}")
 
