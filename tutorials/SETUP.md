@@ -48,14 +48,35 @@ pip install -r requirements.txt
 This installs:
 - **PySide6** — the GUI framework (Qt6 for Python)
 - **python-vlc** — Python bindings for VLC
+- **PyMySQL** — Pure-Python MySQL client (no C extensions, no PyInstaller issues)
 
-## 4. Create your config file
+## 4. Camera source setup
+
+Choose one of two modes:
+
+### Option A: MySQL database (recommended for production)
+
+Camera URLs are stored in MySQL and never touch the filesystem. Credentials are hardcoded in `src/database.py`, which is compiled into the .exe.
+
+```bash
+cp src/database.example.py src/database.py
+```
+
+Then edit `src/database.py`:
+
+- Set your MySQL host, port, user, password, and database
+- Adjust the SQL query to match your schema (the example joins `cam_players` and `kamery` tables)
+- The query receives the machine's hostname as a `%s` parameter
+
+The app runs **without any config.json** — it connects to MySQL, loads cameras, and auto-creates a position-only config in `Documents/CameraGrid/` on first layout change.
+
+### Option B: Local config file (development)
 
 ```bash
 cp config.example.json config.json
 ```
 
-Now edit `config.json` with your actual camera URLs. See [CUSTOMIZATION.md](CUSTOMIZATION.md) for details.
+Edit `config.json` with your camera URLs. See [CUSTOMIZATION.md](CUSTOMIZATION.md) for the full schema.
 
 ## 5. Run the app
 
@@ -65,7 +86,7 @@ python -m src.main
 
 The app opens maximized with your cameras in a free-form layout. Drag cameras by the title bar, resize from edges, and they snap together like Windows windows.
 
-### First-time test
+### First-time test (local config mode)
 
 ```json
 {
@@ -84,14 +105,25 @@ The app opens maximized with your cameras in a free-form layout. Drag cameras by
 
 To distribute to other computers without requiring Python:
 
-```bash
+```powershell
 pip install pyinstaller
-pyinstaller --onefile --windowed --name "CameraGrid" src/main.py
+pyinstaller --onefile --windowed --name "CameraGrid" run.py
 ```
 
-The executable will be in the `dist/` folder. Copy it + your `config.json` to any PC.
+**Important:** Use `run.py` (not `src/main.py`) as the entry point. The thin `run.py` wrapper at the project root ensures PyInstaller correctly traces all `src/` package modules.
 
-**Deployment checklist per PC:**
+**No hidden imports needed** — all dependencies (PySide6, PyMySQL, python-vlc) are imported at module level and auto-traced by PyInstaller.
+
+The executable will be in the `dist/` folder.
+
+### Deployment checklist per PC (DB mode)
+
+1. Install VLC (one-time, 5 minutes)
+2. Drop `CameraGrid.exe` in a folder
+3. Double-click — no config.json needed, cameras come from MySQL
+
+### Deployment checklist per PC (local config mode)
+
 1. Install VLC (one-time, 5 minutes)
 2. Drop `CameraGrid.exe` + `config.json` in a folder
 3. Double-click `CameraGrid.exe`
