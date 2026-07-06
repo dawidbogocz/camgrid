@@ -29,9 +29,11 @@ from PySide6.QtWidgets import (
 try:
     from .camera_view import CameraView
     from .config import ConfigError, find_config, load
+    from .database import fetch_cameras as _fetch_db
 except ImportError:
     from camera_view import CameraView
     from config import ConfigError, find_config, load
+    _fetch_db = None  # database.py not available — fall back to config
 
 logger = logging.getLogger("camgrid")
 
@@ -68,22 +70,17 @@ def _load_cameras_from_db() -> Optional[tuple[list[dict], bool]]:
 
     Returns:
         ``(cameras_list, True)`` on success — True = DB mode.
-        ``None`` if ``database.py`` doesn't exist (no DB configured).
+        ``None`` if ``database.py`` module doesn't exist (import-level fallback).
 
     Raises:
         ConnectionError if DB is reachable but query fails.
         RuntimeError if the query returns unexpected data.
     """
-    try:
-        from .database import fetch_cameras as _fetch
-    except ImportError:
-        try:
-            from database import fetch_cameras as _fetch  # type: ignore
-        except ImportError:
-            logger.info("No database.py found — using config cameras")
-            return None
+    if _fetch_db is None:
+        logger.info("No database.py module found — using config cameras")
+        return None
 
-    cameras = _fetch()
+    cameras = _fetch_db()
     if not cameras:
         raise RuntimeError("Database returned no cameras for this hostname")
     return (cameras, True)

@@ -14,6 +14,8 @@ import logging
 import socket
 from typing import Any
 
+import mysql.connector
+
 logger = logging.getLogger("camgrid.db")
 
 
@@ -68,14 +70,6 @@ def fetch_cameras() -> list[dict[str, str]]:
     query = _get_query()
 
     logger.info("Fetching cameras from DB for hostname=%s", hostname)
-
-    try:
-        import mysql.connector
-    except ImportError:
-        raise RuntimeError(
-            "mysql-connector-python is not installed. "
-            "Run: pip install mysql-connector-python"
-        )
 
     try:
         conn = mysql.connector.connect(
