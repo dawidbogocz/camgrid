@@ -385,8 +385,10 @@ class CameraView(QWidget):
             # In DB mode, don't save URL/protocol — they stay in the DB
             # Only positions are persisted so layout survives reloads
             if not self._db_mode:
-                entry["url"] = cam_conf["url"]
-                entry["protocol"] = cam_conf.get("protocol", "rtsp")
+                url = cam_conf.get("url", "")
+                if url:
+                    entry["url"] = url
+                    entry["protocol"] = cam_conf.get("protocol", "rtsp")
             cameras_data.append(entry)
 
         config = {

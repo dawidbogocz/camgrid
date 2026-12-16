@@ -101,10 +101,15 @@ class NativeRaiseFilter(QAbstractNativeEventFilter):
     @staticmethod
     def _raise_for_hwnd(hwnd_int: int) -> None:
         """Walk up HWND parent chain and raise the owning CameraWidget."""
-        widget = _find_widget_by_hwnd(hwnd_int)
-        if widget is not None:
-            logger.debug("Raising %s", widget._name)
-            QTimer.singleShot(0, widget.raise_)
+        _raise_widget_for_hwnd(hwnd_int)
+
+
+def _raise_widget_for_hwnd(hwnd_int: int) -> None:
+    """Module-level: find and raise CameraWidget by HWND."""
+    widget = _find_widget_by_hwnd(hwnd_int)
+    if widget is not None:
+        logger.debug("Raising %s", widget._name)
+        QTimer.singleShot(0, widget.raise_)
 
 
 def _find_widget_by_hwnd(hwnd_int: int) -> Optional[QWidget]:
@@ -164,14 +169,21 @@ def _install_ll_mouse_hook() -> None:
         WH_MOUSE_LL = 14
         WM_LBUTTONDOWN = 0x0201
 
-        kernel32 = ctypes.windll.kernel32
-
         HOOKPROC = ctypes.WINFUNCTYPE(
             ctypes.c_long,          # LRESULT
             ctypes.c_int,           # nCode
             wintypes.WPARAM,        # wParam
             wintypes.LPARAM,        # lParam
         )
+
+        # Set proper argtypes for CallNextHookEx to avoid 64-bit overflow
+        ctypes.windll.user32.CallNextHookEx.argtypes = [
+            wintypes.HHOOK,     # hhk
+            ctypes.c_int,       # nCode
+            wintypes.WPARAM,    # wParam
+            wintypes.LPARAM,    # lParam
+        ]
+        ctypes.windll.user32.CallNextHookEx.restype = ctypes.c_long
 
         @HOOKPROC
         def mouse_proc(nCode, wParam, lParam):
@@ -183,7 +195,7 @@ def _install_ll_mouse_hook() -> None:
                     hwnd_int = int(hwnd)
                     logger.debug("LL hook: click at (%d,%d) HWND=%d",
                                  pt.x, pt.y, hwnd_int)
-                    _raise_for_hwnd(hwnd_int)
+                    _raise_widget_for_hwnd(hwnd_int)
             return ctypes.windll.user32.CallNextHookEx(0, nCode, wParam, lParam)
 
         _mouse_hook = mouse_proc  # prevent GC
