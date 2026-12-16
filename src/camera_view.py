@@ -174,6 +174,13 @@ class CameraView(QWidget):
             self._needs_auto = False
 
         for idx, cam in enumerate(self._cameras_config):
+            # Skip position-only records (saved from DB mode without URL)
+            url = cam.get("url", "")
+            if not url:
+                logger.warning("Skipping camera '%s' — no URL (position-only record from DB mode)",
+                               cam.get("name", "?"))
+                continue
+
             frac = self._fractions[idx] if idx < len(self._fractions) else None
             if frac is None:
                 frac = (0.02, 0.02 + idx * 0.06, 0.35, 0.35)

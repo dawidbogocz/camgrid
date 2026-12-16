@@ -190,8 +190,8 @@ def _install_ll_mouse_hook() -> None:
         _mouse_hook_id = ctypes.windll.user32.SetWindowsHookExW(
             WH_MOUSE_LL,
             mouse_proc,
-            kernel32.GetModuleHandleW(None),
-            0,
+            None,  # hMod=NULL — hook proc is in current module (Python), not a DLL
+            0,     # dwThreadId=0 — global hook (required for WH_MOUSE_LL)
         )
         if _mouse_hook_id:
             logger.info("Low-level mouse hook installed (id=%d)", _mouse_hook_id)
