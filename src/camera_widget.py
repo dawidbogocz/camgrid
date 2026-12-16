@@ -240,7 +240,7 @@ class CameraWidget(QWidget):
         self._name_label.setCursor(Qt.CursorShape.SizeAllCursor)
         title_bar.addWidget(self._name_label, stretch=1)
 
-        self._power_btn = QPushButton("ON")
+        self._power_btn = QPushButton("WŁ.")
         self._power_btn.setFixedSize(28, 22)
         self._power_btn.setStyleSheet(
             "QPushButton { background: #2ecc71; color: #fff; border: none; "
@@ -266,6 +266,12 @@ class CameraWidget(QWidget):
         self._resize_zone = ZONE_NONE
         self._drag_start: Optional[QMouseEvent] = None
         self._drag_rect = QRect()
+
+        # Install event filters on all children so clicking ANYWHERE
+        # on this widget raises it to front (not just the 2px border)
+        self._name_label.installEventFilter(self)
+        self._power_btn.installEventFilter(self)
+        self._vlc_surface.installEventFilter(self)
 
     def _setup_vlc(self) -> None:
         """Initialize VLC instance and player for this camera."""
@@ -311,13 +317,24 @@ class CameraWidget(QWidget):
 
         logger.info("%s: VLC started for %s", self._name, self._url)
 
+    def eventFilter(self, obj, event):
+        """Catch mouse presses on ANY child to raise z-order.
+
+        Clicking a child widget (title bar, power button, VLC surface)
+        dispatches the event to the child, not to CameraWidget.
+        This filter intercepts those and raises the whole widget.
+        """
+        if event.type() == QEvent.Type.MouseButtonPress:
+            self.raise_()
+        return super().eventFilter(obj, event)
+
     def _toggle_visible(self) -> None:
         """Toggle this camera's visibility in the grid."""
         self._powered_on = not self._powered_on
         if self._powered_on:
             self._vlc_player.play()
             self.show()
-            self._power_btn.setText("ON")
+            self._power_btn.setText("WŁ.")
             self._power_btn.setStyleSheet(
                 "QPushButton { background: #2ecc71; color: #fff; border: none; "
                 "border-radius: 3px; font-size: 9px; font-weight: bold; }"
@@ -326,7 +343,7 @@ class CameraWidget(QWidget):
         else:
             self._vlc_player.stop()
             self.hide()
-            self._power_btn.setText("OFF")
+            self._power_btn.setText("WYŁ.")
             self._power_btn.setStyleSheet(
                 "QPushButton { background: #555; color: #888; border: none; "
                 "border-radius: 3px; font-size: 9px; font-weight: bold; }"
@@ -336,12 +353,6 @@ class CameraWidget(QWidget):
         parent = self.parent()
         if parent and hasattr(parent, "_on_camera_power_toggled"):
             parent._on_camera_power_toggled()
-
-    def event(self, event):
-        """Intercept ALL mouse button presses to raise z-order."""
-        if event.type() == QEvent.Type.MouseButtonPress:
-            self.raise_()
-        return super().event(event)
 
     def stop(self) -> None:
         """Stop VLC playback and release resources (with 2-second timeout)."""

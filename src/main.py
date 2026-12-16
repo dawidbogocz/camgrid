@@ -133,16 +133,16 @@ class CameraGridWindow(QMainWindow):
         bar_layout.setContentsMargins(12, 6, 12, 6)
         bar_layout.setSpacing(8)
 
-        title_label = QLabel(f"{self._config.get('title', 'Camera Grid')}")
+        title_label = QLabel(f"{self._config.get('title', 'Siatka Kamer')}")
         title_label.setStyleSheet("color: #ddd; font-size: 15px; font-weight: 700;")
         bar_layout.addWidget(title_label)
         bar_layout.addSpacing(12)
 
         # Camera toggle buttons — one per camera, click to show/hide
         self._cam_toggles: list[QPushButton] = []
-        bar_layout.addWidget(QLabel("Cameras:"))
+        bar_layout.addWidget(QLabel("Kamery:"))
         for i, cam in enumerate(self._config.get("cameras", [])):
-            name = cam.get("name", f"Camera {i}")
+            name = cam.get("name", f"Kamera {i}")
             btn = QPushButton(name[:12])  # truncate long names
             btn.setFixedHeight(26)
             btn.setStyleSheet(
@@ -157,8 +157,9 @@ class CameraGridWindow(QMainWindow):
         bar_layout.addStretch()
 
         self._status_label = QLabel(
-            "Drag cameras by the title bar. Resize from edges. "
-            "Edges snap together automatically."
+            "Przeciągnij kamerę za pasek tytułu. "
+            "Zmieniaj rozmiar za krawędzie. "
+            "Krawędzie automatycznie przyciągają się do siebie."
         )
         self._status_label.setStyleSheet("color: #888; font-size: 12px;")
         bar_layout.addWidget(self._status_label)
@@ -172,7 +173,7 @@ class CameraGridWindow(QMainWindow):
             config_path=self._config_path,
             db_mode=self._db_mode,
         )
-        self._view.set_window_title(self._config.get("title", "Camera Grid"))
+        self._view.set_window_title(self._config.get("title", "Siatka Kamer"))
         layout.addWidget(self._view, stretch=1)
 
         self.setCentralWidget(central)
@@ -261,15 +262,15 @@ def main() -> None:
     # --- Validate we have cameras from somewhere ---
     if not config.get("cameras"):
         print(
-            "ERROR: No cameras found.\n"
-            "Either add a 'cameras' list to config.json, or create\n"
-            "src/database.py with hardcoded credentials.\n"
-            "See src/database.example.py for a template."
+            "BŁĄD: Nie znaleziono kamer.\n"
+            "Dodaj listę 'cameras' do config.json lub utwórz\n"
+            "src/database.py ze swoimi danymi logowania.\n"
+            "Zobacz src/database.example.py jako szablon."
         )
         sys.exit(1)
 
     app = QApplication(sys.argv)
-    app.setApplicationName("Camera Grid")
+    app.setApplicationName("Siatka Kamer")
     app.setOrganizationName("CamGrid")
 
     window = CameraGridWindow(config, config_path, db_mode=db_mode)

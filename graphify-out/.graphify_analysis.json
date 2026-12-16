@@ -1,0 +1,302 @@
+{
+  "communities": {
+    "0": [
+      "qmouseevent",
+      "src_camera_widget_camerawidget",
+      "src_camera_widget_camerawidget_constrain_to_parent",
+      "src_camera_widget_camerawidget_del",
+      "src_camera_widget_camerawidget_get_canvas_size",
+      "src_camera_widget_camerawidget_get_other_geometries",
+      "src_camera_widget_camerawidget_get_resize_zone",
+      "src_camera_widget_camerawidget_handle_drag_move",
+      "src_camera_widget_camerawidget_handle_resize_move",
+      "src_camera_widget_camerawidget_mousemoveevent",
+      "src_camera_widget_camerawidget_mousepressevent",
+      "src_camera_widget_camerawidget_mousereleaseevent",
+      "src_camera_widget_camerawidget_notify_parent",
+      "src_camera_widget_camerawidget_ranges_overlap",
+      "src_camera_widget_camerawidget_snap_position",
+      "src_camera_widget_camerawidget_snap_position_check_x",
+      "src_camera_widget_camerawidget_snap_position_check_y",
+      "src_camera_widget_camerawidget_snap_resize_edge",
+      "src_camera_widget_camerawidget_snap_resize_edge_check_xl",
+      "src_camera_widget_camerawidget_snap_resize_edge_check_xr",
+      "src_camera_widget_camerawidget_snap_resize_edge_check_yb",
+      "src_camera_widget_camerawidget_snap_resize_edge_check_yt",
+      "src_camera_widget_camerawidget_stop",
+      "src_camera_widget_camerawidget_stop_do_stop",
+      "src_camera_widget_camerawidget_update_size_label",
+      "src_camera_widget_camerawidget_zone_cursor",
+      "src_camera_widget_rationale_107",
+      "src_camera_widget_rationale_210",
+      "src_camera_widget_rationale_299",
+      "src_camera_widget_rationale_321",
+      "src_camera_widget_rationale_380"
+    ],
+    "1": [
+      "logging",
+      "os",
+      "platform",
+      "pyside6_qtcore",
+      "pyside6_qtgui",
+      "pyside6_qtwidgets",
+      "socket",
+      "src_camera_view",
+      "src_camera_view_rationale_1",
+      "src_camera_widget",
+      "src_camera_widget_rationale_1",
+      "src_database_example",
+      "src_database_example_fetch_cameras",
+      "src_database_example_get_db_config",
+      "src_database_example_get_query",
+      "src_database_example_py_any",
+      "src_database_example_rationale_1",
+      "src_database_example_rationale_21",
+      "src_database_example_rationale_32",
+      "src_database_example_rationale_57",
+      "threading",
+      "time",
+      "typing",
+      "vlc"
+    ],
+    "2": [
+      "qrect",
+      "src_camera_view_cameraview",
+      "src_camera_view_cameraview_add_camera",
+      "src_camera_view_cameraview_auto_arrange",
+      "src_camera_view_cameraview_build",
+      "src_camera_view_cameraview_del",
+      "src_camera_view_cameraview_frac_to_geom",
+      "src_camera_view_cameraview_geom_to_frac",
+      "src_camera_view_cameraview_on_camera_moved",
+      "src_camera_view_cameraview_remove_camera",
+      "src_camera_view_cameraview_resizeevent",
+      "src_camera_view_cameraview_save_config",
+      "src_camera_view_cameraview_save_now",
+      "src_camera_view_cameraview_schedule_save",
+      "src_camera_view_cameraview_showevent",
+      "src_camera_view_cameraview_stop_all",
+      "src_camera_view_cameraview_update_fractions_from_children",
+      "src_camera_view_py_qresizeevent",
+      "src_camera_view_rationale_163",
+      "src_camera_view_rationale_198",
+      "src_camera_view_rationale_244",
+      "src_camera_view_rationale_86",
+      "src_main_cameragridwindow_closeevent"
+    ],
+    "3": [
+      "json",
+      "src_main_load_fractions",
+      "src_main_rationale_43",
+      "sys",
+      "tempfile",
+      "test_smoke",
+      "test_smoke_rationale_2",
+      "test_smoke_rationale_61",
+      "test_smoke_rationale_70",
+      "test_smoke_test_config_validator",
+      "test_smoke_test_fraction_loading",
+      "test_smoke_test_import_modules",
+      "test_smoke_test_vlc_widget"
+    ],
+    "4": [
+      "src_camera_widget_camerawidget_init",
+      "src_camera_widget_camerawidget_setup_vlc",
+      "src_camera_widget_py_qresizeevent",
+      "src_camera_widget_py_qwidget",
+      "src_camera_widget_rationale_170",
+      "src_camera_widget_rationale_70",
+      "src_camera_widget_rationale_85",
+      "src_camera_widget_rationale_89",
+      "src_camera_widget_vlcsurface",
+      "src_camera_widget_vlcsurface_init",
+      "src_camera_widget_vlcsurface_resizeevent",
+      "src_camera_widget_vlcsurface_set_vlc_player"
+    ],
+    "5": [
+      "qmainwindow",
+      "qpushbutton",
+      "src_camera_view_cameraview_set_window_title",
+      "src_main_cameragridwindow",
+      "src_main_cameragridwindow_init",
+      "src_main_cameragridwindow_make_btn",
+      "src_main_cameragridwindow_setup_view",
+      "src_main_cameragridwindow_setup_window",
+      "src_main_py_path",
+      "src_main_rationale_109"
+    ],
+    "6": [
+      "run",
+      "run_rationale_1",
+      "src_main",
+      "src_main_load_cameras_from_db",
+      "src_main_main",
+      "src_main_merge_saved_positions",
+      "src_main_rationale_1",
+      "src_main_rationale_68",
+      "src_main_rationale_97",
+      "src_main_setup_logging"
+    ],
+    "7": [
+      "qdialog",
+      "src_camera_view_cameradialog",
+      "src_camera_view_cameradialog_get_data",
+      "src_camera_view_cameradialog_init",
+      "src_camera_view_cameraview_init",
+      "src_camera_view_cameraview_set_config_path",
+      "src_camera_view_py_path",
+      "src_camera_view_py_qwidget"
+    ],
+    "8": [
+      "src_config_find_config",
+      "src_config_load",
+      "src_config_py_any",
+      "src_config_py_path",
+      "src_config_rationale_27",
+      "src_config_rationale_49",
+      "src_config_rationale_93",
+      "src_config_validate"
+    ],
+    "9": [
+      "exception",
+      "src_config_configerror",
+      "src_config_rationale_23"
+    ],
+    "10": [
+      "pathlib",
+      "src_config",
+      "src_config_rationale_1"
+    ],
+    "11": [
+      "src_init",
+      "src_init_rationale_1"
+    ]
+  },
+  "cohesion": {
+    "0": 0.10967741935483871,
+    "1": 0.11594202898550725,
+    "2": 0.15019762845849802,
+    "3": 0.20512820512820512,
+    "4": 0.21212121212121213,
+    "5": 0.24444444444444444,
+    "6": 0.28888888888888886,
+    "7": 0.25,
+    "8": 0.32142857142857145,
+    "9": 0.6666666666666666,
+    "10": 0.6666666666666666,
+    "11": 1.0
+  },
+  "gods": [
+    {
+      "id": "src_camera_view_cameraview",
+      "label": "CameraView",
+      "degree": 26
+    },
+    {
+      "id": "src_camera_widget_camerawidget",
+      "label": "CameraWidget",
+      "degree": 26
+    },
+    {
+      "id": "src_config_load",
+      "label": "load()",
+      "degree": 12
+    },
+    {
+      "id": "src_main_cameragridwindow",
+      "label": "CameraGridWindow",
+      "degree": 11
+    },
+    {
+      "id": "src_config_configerror",
+      "label": "ConfigError",
+      "degree": 9
+    },
+    {
+      "id": "src_main_main",
+      "label": "main()",
+      "degree": 9
+    },
+    {
+      "id": "src_camera_widget_vlcsurface",
+      "label": "VlcSurface",
+      "degree": 7
+    },
+    {
+      "id": "src_config_find_config",
+      "label": "find_config()",
+      "degree": 7
+    },
+    {
+      "id": "src_camera_view_cameradialog",
+      "label": "CameraDialog",
+      "degree": 6
+    },
+    {
+      "id": "src_config_validate",
+      "label": "validate()",
+      "degree": 6
+    }
+  ],
+  "surprises": [
+    {
+      "source": "test_config_validator()",
+      "target": "ConfigError",
+      "source_files": [
+        "test_smoke.py",
+        "src/config.py"
+      ],
+      "confidence": "INFERRED",
+      "relation": "uses",
+      "why": "inferred connection - not explicitly stated in source; connects across different repos/directories; bridges separate communities"
+    },
+    {
+      "source": "test_config_validator()",
+      "target": "load()",
+      "source_files": [
+        "test_smoke.py",
+        "src/config.py"
+      ],
+      "confidence": "EXTRACTED",
+      "relation": "calls",
+      "why": "connects across different repos/directories; bridges separate communities"
+    },
+    {
+      "source": "test_fraction_loading()",
+      "target": "_load_fractions()",
+      "source_files": [
+        "test_smoke.py",
+        "src/main.py"
+      ],
+      "confidence": "EXTRACTED",
+      "relation": "calls",
+      "why": "connects across different repos/directories; peripheral node `test_fraction_loading()` unexpectedly reaches hub `_load_fractions()`"
+    },
+    {
+      "source": "CameraView",
+      "target": "CameraWidget",
+      "source_files": [
+        "src/camera_view.py",
+        "src/camera_widget.py"
+      ],
+      "confidence": "INFERRED",
+      "relation": "uses",
+      "why": "inferred connection - not explicitly stated in source; bridges separate communities"
+    },
+    {
+      "source": "CameraGridWindow",
+      "target": "CameraView",
+      "source_files": [
+        "src/main.py",
+        "src/camera_view.py"
+      ],
+      "confidence": "INFERRED",
+      "relation": "uses",
+      "why": "inferred connection - not explicitly stated in source; bridges separate communities"
+    }
+  ],
+  "tokens": {
+    "input": 0,
+    "output": 0
+  }
+}

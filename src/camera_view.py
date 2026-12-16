@@ -42,24 +42,24 @@ class CameraDialog(QDialog):
     def __init__(self, name: str = "", url: str = "",
                  protocol: str = "rtsp", parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Camera")
+        self.setWindowTitle("Kamera")
         self.setMinimumWidth(450)
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
 
         self._name_input = QLineEdit(name)
-        self._name_input.setPlaceholderText("e.g. Front Door")
-        form.addRow("Name:", self._name_input)
+        self._name_input.setPlaceholderText("np. Drzwi wejściowe")
+        form.addRow("Nazwa:", self._name_input)
 
         self._url_input = QLineEdit(url)
-        self._url_input.setPlaceholderText("e.g. rtsp://192.168.1.100:554/stream1")
+        self._url_input.setPlaceholderText("np. rtsp://192.168.1.100:554/stream1")
         form.addRow("URL:", self._url_input)
 
         self._protocol_input = QComboBox()
         self._protocol_input.addItems(["rtsp", "http", "https"])
         self._protocol_input.setCurrentText(protocol)
-        form.addRow("Protocol:", self._protocol_input)
+        form.addRow("Protokół:", self._protocol_input)
 
         layout.addLayout(form)
 
@@ -104,7 +104,7 @@ class CameraView(QWidget):
         self._db_mode = db_mode
         self._cam_widgets: list[CameraWidget] = []
         self._fractions: list[Optional[tuple[float, float, float, float]]] = []
-        self._window_title = "Camera Grid"
+        self._window_title = "Siatka Kamer"
 
         self.setStyleSheet("background-color: #0d0d1a;")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
