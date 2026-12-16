@@ -24,3 +24,6 @@ src/database.py
 
 # PyInstaller output
 *.exe
+
+# Graphify analysis cache
+graphify-out/
