@@ -44,6 +44,11 @@ from PySide6.QtCore import Qt, QRect, QEvent, QTimer
 from PySide6.QtGui import QMouseEvent, QResizeEvent
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
+try:
+    from .native_raise import register_widget
+except ImportError:
+    from native_raise import register_widget
+
 logger = logging.getLogger("camgrid.camera")
 
 SNAP_THRESHOLD = 18  # px — distance at which edges snap together
@@ -75,17 +80,12 @@ class VlcSurface(QWidget):
 
     VLC creates its own native child window (HWND on Windows, XWindow
     on Linux) for actual video rendering. Mouse clicks on the video
-    area go to that native window, NOT through Qt's event system.
-    We hook into the native window procedure to intercept clicks and
-    raise the parent CameraWidget.
+    area are intercepted by NativeRaiseFilter (see native_raise.py).
     """
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._vlc_player: Optional[object] = None
-        self._native_hooked = False
-        self._original_wndproc = None  # keep ref to prevent GC
-        self._hook_wndproc = None      # keep ref to prevent GC
         self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setStyleSheet("background-color: #000000;")
@@ -93,87 +93,6 @@ class VlcSurface(QWidget):
     def set_vlc_player(self, player: object) -> None:
         """Associate this surface with a VLC MediaPlayer."""
         self._vlc_player = player
-
-    def hook_native_events(self) -> None:
-        """Find VLC's video child window and intercept mouse clicks.
-
-        Must be called AFTER VLC has started playing and created its
-        native child window (use QTimer.singleShot with ~500ms delay).
-        Retries once if the child window hasn't appeared yet.
-        """
-        if self._native_hooked:
-            return
-        if sys.platform == "win32":
-            self._hook_win32()
-
-    def _hook_win32(self) -> None:
-        """Windows: subclass VLC's video HWND to forward mouse clicks."""
-        try:
-            import ctypes
-            from ctypes import wintypes
-        except ImportError:
-            return
-
-        parent_hwnd = wintypes.HWND(int(self.winId()))
-
-        # Find the VLC video child window (first child of our HWND)
-        child_hwnd = wintypes.HWND()
-
-        @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
-        def _enum_proc(hwnd, _):
-            nonlocal child_hwnd
-            child_hwnd.value = hwnd
-            return False  # stop after first child
-
-        ctypes.windll.user32.EnumChildWindows(parent_hwnd, _enum_proc, 0)
-
-        if not child_hwnd.value:
-            logger.debug("VLC child HWND not found yet — will retry")
-            return
-
-        # Store the VLC child HWND for later use in nativeEventFilter
-        self._vlc_child_hwnd = child_hwnd.value
-
-        GWL_WNDPROC = -4
-        WM_LBUTTONDOWN = 0x0201
-        WM_NCLBUTTONDOWN = 0x00A1
-        WM_LBUTTONDBLCLK = 0x0203
-
-        # Keep a strong ref so ctypes doesn't GC the callback
-        self._hook_wndproc = ctypes.WINFUNCTYPE(
-            ctypes.c_long,          # LRESULT CALLBACK
-            wintypes.HWND,          # hwnd
-            wintypes.UINT,          # uMsg
-            wintypes.WPARAM,        # wParam
-            wintypes.LPARAM,        # lParam
-        )(self._make_win32_wndproc())
-
-        self._original_wndproc = ctypes.windll.user32.SetWindowLongPtrW(
-            child_hwnd.value,
-            GWL_WNDPROC,
-            self._hook_wndproc,
-        )
-        self._native_hooked = True
-        logger.debug("VLC child HWND hooked — mouse clicks forwarded")
-
-    def _make_win32_wndproc(self):
-        """Return a WNDPROC closure that forwards mouse clicks to Qt."""
-        WM_LBUTTONDOWN = 0x0201
-        WM_NCLBUTTONDOWN = 0x00A1
-        WM_LBUTTONDBLCLK = 0x0203
-
-        def wndproc(hwnd, msg, wparam, lparam):
-            if msg in (WM_LBUTTONDOWN, WM_NCLBUTTONDOWN, WM_LBUTTONDBLCLK):
-                parent = self.parent()
-                if parent and hasattr(parent, "raise_"):
-                    # Schedule raise_ on Qt's main thread via zero-timer
-                    from PySide6.QtCore import QTimer
-                    QTimer.singleShot(0, parent.raise_)
-            # Pass through to original VLC window proc (don't eat the event)
-            return ctypes.windll.user32.CallWindowProcW(
-                self._original_wndproc, hwnd, msg, wparam, lparam,
-            )
-        return wndproc
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         """Update VLC aspect ratio to match widget size — forces stretch."""
@@ -183,7 +102,6 @@ class VlcSurface(QWidget):
             h = event.size().height()
             if w > 0 and h > 0:
                 try:
-                    # Set VLC aspect ratio to match widget exactly = stretch!
                     self._vlc_player.video_set_aspect_ratio(f"{w}:{h}")
                 except Exception:
                     pass
@@ -211,6 +129,7 @@ class CameraWidget(QWidget):
         self._url = url
         self.index = index
         self._powered_on = True
+        self._registered = False  # native_raise registration once
 
         # Visual styling
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
@@ -304,11 +223,6 @@ class CameraWidget(QWidget):
         # Start playback
         self._vlc_player.play()
 
-        # Hook VLC's native child window to intercept mouse clicks
-        # VLC creates the child window async after play(), so we retry
-        QTimer.singleShot(500, self._vlc_surface.hook_native_events)
-        QTimer.singleShot(1500, self._vlc_surface.hook_native_events)
-
         # Set initial aspect ratio to match current widget size
         w = self._vlc_surface.width()
         h = self._vlc_surface.height()
@@ -327,6 +241,19 @@ class CameraWidget(QWidget):
         if event.type() == QEvent.Type.MouseButtonPress:
             self.raise_()
         return super().eventFilter(obj, event)
+
+    def event(self, event):
+        """Catch mouse presses on CameraWidget's own area (border)."""
+        if event.type() == QEvent.Type.MouseButtonPress:
+            self.raise_()
+        return super().event(event)
+
+    def showEvent(self, event) -> None:
+        """Register with native event filter once shown."""
+        super().showEvent(event)
+        if not self._registered:
+            register_widget(int(self._vlc_surface.winId()), self)
+            self._registered = True
 
     def _toggle_visible(self) -> None:
         """Toggle this camera's visibility in the grid."""

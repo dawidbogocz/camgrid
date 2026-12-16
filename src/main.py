@@ -30,10 +30,12 @@ try:
     from .camera_view import CameraView
     from .config import ConfigError, find_config, load
     from .database import fetch_cameras as _fetch_db
+    from .native_raise import install_native_raise_filter
 except ImportError:
     from camera_view import CameraView
     from config import ConfigError, find_config, load
     _fetch_db = None  # database.py not available — fall back to config
+    from native_raise import install_native_raise_filter
 
 logger = logging.getLogger("camgrid")
 
@@ -272,6 +274,7 @@ def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName("Siatka Kamer")
     app.setOrganizationName("CamGrid")
+    install_native_raise_filter()
 
     window = CameraGridWindow(config, config_path, db_mode=db_mode)
     if config.get("fullscreen", False):
