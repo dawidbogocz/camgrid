@@ -11,6 +11,7 @@ to the cameras list in ``config.json``.
 """
 
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import Optional, Tuple
@@ -226,12 +227,13 @@ class CameraGridWindow(QMainWindow):
 
 
 def setup_logging() -> None:
+    level = getattr(logging, os.environ.get("CAMGRID_LOGLEVEL", "INFO").upper(), logging.INFO)
     logging.basicConfig(
-        level=logging.INFO,
+        level=level,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
-    logging.getLogger("camgrid").setLevel(logging.INFO)
+    logging.getLogger("camgrid").setLevel(level)
 
 
 def main() -> None:

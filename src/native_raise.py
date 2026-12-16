@@ -103,6 +103,7 @@ class NativeRaiseFilter(QAbstractNativeEventFilter):
         """Walk up HWND parent chain and raise the owning CameraWidget."""
         widget = _find_widget_by_hwnd(hwnd_int)
         if widget is not None:
+            logger.debug("Raising %s", widget._name)
             QTimer.singleShot(0, widget.raise_)
 
 
@@ -113,6 +114,7 @@ def _find_widget_by_hwnd(hwnd_int: int) -> Optional[QWidget]:
     # Check direct match
     widget = _hwnd_to_widget.get(hwnd_int)
     if widget is not None:
+        logger.debug("Direct HWND match: %d -> %s", hwnd_int, widget._name)
         return widget
 
     # Walk up parent chain (VLC's child -> VlcSurface -> CameraWidget)
@@ -121,10 +123,14 @@ def _find_widget_by_hwnd(hwnd_int: int) -> Optional[QWidget]:
     while current and visited < 20:
         widget = _hwnd_to_widget.get(current)
         if widget is not None:
+            logger.debug("Parent walk: %d -> parent %d -> %s",
+                         hwnd_int, current, widget._name)
             return widget
         current = ctypes.windll.user32.GetParent(current)
         visited += 1
 
+    logger.debug("No CameraWidget found for HWND %d (walked %d levels)",
+                 hwnd_int, visited)
     return None
 
 
@@ -170,13 +176,14 @@ def _install_ll_mouse_hook() -> None:
         @HOOKPROC
         def mouse_proc(nCode, wParam, lParam):
             if nCode >= 0 and wParam == WM_LBUTTONDOWN:
-                # MSLLHOOKSTRUCT contains pt (POINT) and hwnd (HWND)
-                # Extract the window under the cursor
                 pt = ctypes.wintypes.POINT()
                 ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
                 hwnd = ctypes.windll.user32.WindowFromPoint(pt)
                 if hwnd:
-                    _raise_for_hwnd(int(hwnd))
+                    hwnd_int = int(hwnd)
+                    logger.debug("LL hook: click at (%d,%d) HWND=%d",
+                                 pt.x, pt.y, hwnd_int)
+                    _raise_for_hwnd(hwnd_int)
             return ctypes.windll.user32.CallNextHookEx(0, nCode, wParam, lParam)
 
         _mouse_hook = mouse_proc  # prevent GC
@@ -225,8 +232,11 @@ def install_native_raise_filter() -> None:
     # 1. QAbstractNativeEventFilter (catches messages in Qt's event loop)
     _filter_instance = NativeRaiseFilter()
     app.installNativeEventFilter(_filter_instance)
-    logger.info("NativeRaiseFilter installed")
+    logger.info("NativeRaiseFilter installed via QAbstractNativeEventFilter")
 
     # 2. Low-level mouse hook (catches ALL mouse events, bulletproof)
     if sys.platform == "win32":
         _install_ll_mouse_hook()
+        logger.info("Low-level mouse hook requested")
+    else:
+        logger.info("Platform is %s — skipping WH_MOUSE_LL hook", sys.platform)
