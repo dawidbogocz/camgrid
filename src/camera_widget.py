@@ -42,7 +42,7 @@ import vlc
 
 from PySide6.QtCore import Qt, QRect, QEvent
 from PySide6.QtGui import QMouseEvent, QResizeEvent
-from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 logger = logging.getLogger("camgrid.camera")
 
@@ -84,6 +84,14 @@ class VlcSurface(QWidget):
     def set_vlc_player(self, player: object) -> None:
         """Associate this surface with a VLC MediaPlayer."""
         self._vlc_player = player
+
+    def event(self, event):
+        """Forward mouse presses to parent CameraWidget for z-order raise."""
+        if event.type() == QEvent.Type.MouseButtonPress:
+            parent = self.parent()
+            if parent and hasattr(parent, "raise_"):
+                parent.raise_()
+        return super().event(event)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         """Update VLC aspect ratio to match widget size — forces stretch."""
@@ -138,7 +146,6 @@ class CameraWidget(QWidget):
         layout.setSpacing(0)
 
         # Title bar (drag handle) — name + power toggle
-        from PySide6.QtWidgets import QHBoxLayout, QPushButton
         title_bar = QHBoxLayout()
         title_bar.setContentsMargins(4, 4, 4, 2)
         title_bar.setSpacing(4)
