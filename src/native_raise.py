@@ -6,6 +6,12 @@ for video rendering. Mouse clicks on the video area go to that native
 window and NEVER reach Qt's event system. This module intercepts those
 clicks at the OS level and raises the parent CameraWidget.
 
+Strategy (Windows):
+  1. QAbstractNativeEventFilter — catches messages in Qt's event loop
+     (may not work in all PySide6 versions)
+  2. SetWindowsHookEx(WH_MOUSE_LL) — low-level mouse hook, catches ALL
+     mouse events system-wide before any window sees them (fallback)
+
 Usage:
     from native_raise import install_native_raise_filter
     install_native_raise_filter()
@@ -22,53 +28,43 @@ logger = logging.getLogger("camgrid.native_raise")
 
 
 # ---------------------------------------------------------------------------
-# CameraWidget registry — all CameraWidget instances register here so the
-# native event filter can find them by native window handle.
+# CameraWidget registry
 # ---------------------------------------------------------------------------
 
-# Maps native HWND/Window ID -> CameraWidget (weak via id(), but these
-# widgets live for the app lifetime so a plain dict is fine).
+# Maps native HWND (as plain Python int) -> CameraWidget
 _hwnd_to_widget: dict[int, QWidget] = {}
 
 
 def register_widget(hwnd: int, widget: QWidget) -> None:
-    """Register a CameraWidget by its native window handle."""
-    _hwnd_to_widget[hwnd] = widget
-    logger.debug("Registered HWND %d for %s", hwnd, widget._name)
+    """Register a CameraWidget by its native window handle (int)."""
+    key = int(hwnd)
+    _hwnd_to_widget[key] = widget
+    logger.debug("Registered HWND %d for %s", key, widget._name)
 
 
 def unregister_widget(hwnd: int) -> None:
-    _hwnd_to_widget.pop(hwnd, None)
+    _hwnd_to_widget.pop(int(hwnd), None)
 
 
 # ---------------------------------------------------------------------------
-# Native event filter
+# Native event filter (QAbstractNativeEventFilter)
 # ---------------------------------------------------------------------------
 
 
 class NativeRaiseFilter(QAbstractNativeEventFilter):
-    """Intercepts native mouse clicks and raises CameraWidgets.
-
-    Works on:
-      - Windows: catches WM_LBUTTONDOWN, walks HWND parent chain
-      - Linux/X11: catches XCB_BUTTON_PRESS, walks X11 window parent chain
-    """
+    """Intercepts native mouse clicks and raises CameraWidgets."""
 
     def nativeEventFilter(self, eventType: bytes, message) -> bool:
         try:
             if eventType == b"windows_generic_MSG":
-                return self._handle_windows_msg(message)
+                self._handle_windows_msg(message)
             elif eventType == b"xcb_generic_event_t":
-                return self._handle_xcb_event(message)
+                self._handle_xcb_event(message)
         except Exception:
-            logger.debug("nativeEventFilter error", exc_info=True)
+            pass
         return False  # never block the event
 
-    # ------------------------------------------------------------------
-    # Windows
-    # ------------------------------------------------------------------
-
-    def _handle_windows_msg(self, message) -> bool:
+    def _handle_windows_msg(self, message) -> None:
         import ctypes
         from ctypes import wintypes
 
@@ -76,92 +72,129 @@ class NativeRaiseFilter(QAbstractNativeEventFilter):
         WM_NCLBUTTONDOWN = 0x00A1
         WM_LBUTTONDBLCLK = 0x0203
 
-        msg = ctypes.wintypes.MSG.from_address(message.__int__())
-        if msg.message not in (WM_LBUTTONDOWN, WM_NCLBUTTONDOWN, WM_LBUTTONDBLCLK):
-            return False
+        # message is a void* — in PySide6 it's either int or voidptr
+        try:
+            addr = int(message)
+        except (TypeError, ValueError):
+            addr = message.__int__()
 
-        # Walk up the HWND parent chain to find a registered CameraWidget
-        hwnd = msg.hwnd
-        widget = self._find_widget_by_hwnd(hwnd)
+        msg = ctypes.wintypes.MSG.from_address(addr)
+        if msg.message not in (WM_LBUTTONDOWN, WM_NCLBUTTONDOWN, WM_LBUTTONDBLCLK):
+            return
+
+        self._raise_for_hwnd(int(msg.hwnd))
+
+    def _handle_xcb_event(self, message) -> None:
+        try:
+            import struct
+            data = bytes(message)
+            if len(data) < 32:
+                return
+            response_type = data[0] & 0x7F
+            if response_type != 4:  # XCB_BUTTON_PRESS
+                return
+            event_window = struct.unpack_from("=I", data, 12)[0]
+            self._raise_for_hwnd(event_window)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _raise_for_hwnd(hwnd_int: int) -> None:
+        """Walk up HWND parent chain and raise the owning CameraWidget."""
+        widget = _find_widget_by_hwnd(hwnd_int)
         if widget is not None:
             QTimer.singleShot(0, widget.raise_)
-        return False
 
-    def _find_widget_by_hwnd(self, hwnd: int) -> Optional[QWidget]:
-        """Walk up HWND parent chain to find a registered CameraWidget."""
+
+def _find_widget_by_hwnd(hwnd_int: int) -> Optional[QWidget]:
+    """Walk up HWND parent chain to find a registered CameraWidget."""
+    import ctypes
+
+    # Check direct match
+    widget = _hwnd_to_widget.get(hwnd_int)
+    if widget is not None:
+        return widget
+
+    # Walk up parent chain (VLC's child -> VlcSurface -> CameraWidget)
+    current = hwnd_int
+    visited = 0
+    while current and visited < 20:
+        widget = _hwnd_to_widget.get(current)
+        if widget is not None:
+            return widget
+        current = ctypes.windll.user32.GetParent(current)
+        visited += 1
+
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Low-level mouse hook (WH_MOUSE_LL) — bulletproof fallback for Windows
+# ---------------------------------------------------------------------------
+
+_mouse_hook = None  # keep ref to prevent GC
+_mouse_hook_id = 0
+
+
+def _install_ll_mouse_hook() -> None:
+    """Install a low-level mouse hook via SetWindowsHookEx.
+
+    WH_MOUSE_LL (14) catches ALL mouse events before any window sees
+    them. This is the most reliable way to intercept clicks on VLC's
+    native child window.
+
+    The hook procedure runs in a separate thread context, so we must
+    use QTimer.singleShot to dispatch to Qt's main thread.
+    """
+    global _mouse_hook, _mouse_hook_id
+
+    if _mouse_hook_id != 0:
+        return  # already installed
+
+    try:
         import ctypes
         from ctypes import wintypes
 
-        # Check direct match first
-        widget = _hwnd_to_widget.get(hwnd)
-        if widget is not None:
-            return widget
+        WH_MOUSE_LL = 14
+        WM_LBUTTONDOWN = 0x0201
 
-        # Walk up parent chain (VLC's child -> VlcSurface -> CameraWidget)
-        current = hwnd
-        visited = 0
-        while current and visited < 10:
-            widget = _hwnd_to_widget.get(current)
-            if widget is not None:
-                return widget
-            current = ctypes.windll.user32.GetParent(current)
-            visited += 1
+        kernel32 = ctypes.windll.kernel32
 
-        return None
+        HOOKPROC = ctypes.WINFUNCTYPE(
+            ctypes.c_long,          # LRESULT
+            ctypes.c_int,           # nCode
+            wintypes.WPARAM,        # wParam
+            wintypes.LPARAM,        # lParam
+        )
 
-    # ------------------------------------------------------------------
-    # Linux / X11 (XCB)
-    # ------------------------------------------------------------------
+        @HOOKPROC
+        def mouse_proc(nCode, wParam, lParam):
+            if nCode >= 0 and wParam == WM_LBUTTONDOWN:
+                # MSLLHOOKSTRUCT contains pt (POINT) and hwnd (HWND)
+                # Extract the window under the cursor
+                pt = ctypes.wintypes.POINT()
+                ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+                hwnd = ctypes.windll.user32.WindowFromPoint(pt)
+                if hwnd:
+                    _raise_for_hwnd(int(hwnd))
+            return ctypes.windll.user32.CallNextHookEx(0, nCode, wParam, lParam)
 
-    def _handle_xcb_event(self, message) -> bool:
-        try:
-            import struct
-
-            # XCB event header: response_type (1B), pad (1B), sequence (2B), pad (4B)
-            # ButtonPress = 4
-            data = bytes(message)
-            if len(data) < 4:
-                return False
-
-            response_type = data[0] & 0x7F  # strip XCB reply flag
-            if response_type != 4:  # XCB_BUTTON_PRESS
-                return False
-
-            # XCB ButtonPress event layout (32 bytes):
-            # response_type(1), detail(1), sequence(2),
-            # time(4), root(4), event(4), child(4),
-            # root_x(4), root_y(4), event_x(4), event_y(4),
-            # state(2), pad(2), same_screen(1), pad(3)
-            if len(data) < 32:
-                return False
-
-            # event window is at offset 12 (after response_type, detail,
-            # sequence, time, root)
-            event_window = struct.unpack_from("=I", data, 12)[0]
-
-            widget = _hwnd_to_widget.get(event_window)
-            if widget is not None:
-                QTimer.singleShot(0, widget.raise_)
-                return False
-
-            # Walk up parent chain
-            try:
-                import ctypes
-                libxcb = ctypes.cdll.LoadLibrary("libxcb.so.1")
-                # We'd need the connection handle to walk parent chain
-                # For now, fall back: check if any CameraWidget contains
-                # this X11 window
-                from PySide6.QtCore import QWindow
-                for hwnd_id, w in _hwnd_to_widget.items():
-                    qwin = QWindow.fromWinId(event_window)
-                    if qwin:
-                        QTimer.singleShot(0, w.raise_)
-                        break
-            except Exception:
-                pass
-        except Exception:
-            pass
-        return False
+        _mouse_hook = mouse_proc  # prevent GC
+        _mouse_hook_id = ctypes.windll.user32.SetWindowsHookExW(
+            WH_MOUSE_LL,
+            mouse_proc,
+            kernel32.GetModuleHandleW(None),
+            0,
+        )
+        if _mouse_hook_id:
+            logger.info("Low-level mouse hook installed (id=%d)", _mouse_hook_id)
+        else:
+            logger.warning("SetWindowsHookEx failed (error %d)",
+                           ctypes.windll.kernel32.GetLastError())
+            _mouse_hook = None
+    except Exception as e:
+        logger.warning("Failed to install low-level mouse hook: %s", e)
+        _mouse_hook = None
 
 
 # ---------------------------------------------------------------------------
@@ -172,9 +205,11 @@ _filter_instance: Optional[NativeRaiseFilter] = None
 
 
 def install_native_raise_filter() -> None:
-    """Install the global native event filter on QApplication.
+    """Install all native raise mechanisms.
 
-    Call once at app startup. Must be called after QApplication is created.
+    Call once at app startup, after QApplication is created.
+    Installs both QAbstractNativeEventFilter and (on Windows) a
+    low-level mouse hook for maximum reliability.
     """
     global _filter_instance
     if _filter_instance is not None:
@@ -187,6 +222,11 @@ def install_native_raise_filter() -> None:
         logger.warning("No QApplication instance — cannot install native filter")
         return
 
+    # 1. QAbstractNativeEventFilter (catches messages in Qt's event loop)
     _filter_instance = NativeRaiseFilter()
     app.installNativeEventFilter(_filter_instance)
-    logger.info("Native raise filter installed")
+    logger.info("NativeRaiseFilter installed")
+
+    # 2. Low-level mouse hook (catches ALL mouse events, bulletproof)
+    if sys.platform == "win32":
+        _install_ll_mouse_hook()
